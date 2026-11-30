@@ -61,6 +61,8 @@ type DocumentPreviewProps = {
   margins?: TemplateMargins | null;
   /** When false (e.g. creating document), block elements are invisible and not editable but still block placement */
   blockAreasVisible?: boolean;
+  /** When false, hide the margin hatch overlays (placement rules still apply). */
+  marginsVisible?: boolean;
   /** When true (e.g. editing a document created from a type), block elements are visible but not draggable/resizable/deletable */
   lockBlockElements?: boolean;
   /** When false, do not render the floating ElementOptionsPopover (use external ribbon/toolbar instead). */
@@ -71,8 +73,14 @@ type DocumentPreviewProps = {
   onBeginUserAction?: () => void;
   /** Zoom factor applied to the page canvas (1 = 100%). */
   zoom?: number;
-  onElementClick?: (elementId: string, event?: React.PointerEvent) => void;
-  onCanvasClick?: () => void;
+  /** Second arg may be a real pointer event or modifier flags captured at pointerdown (commit runs later). */
+  onElementClick?: (
+    elementId: string,
+    event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+  ) => void;
+  onCanvasClick?: (position?: { x_pct: number; y_pct: number }) => void;
+  /** Last pointer on the page canvas — used to paste copied elements at the click (Photoshop-style). */
+  onPasteAnchorPoint?: (point: { x_pct: number; y_pct: number }) => void;
   /** When array: multi-selection. When empty: none selected. */
   selectedElementIds: string[];
   onUpdateElement?: (elementId: string, updater: (el: DocElement) => DocElement) => void;
@@ -106,10 +114,30 @@ type DocumentPreviewProps = {
   onBatchUpdateElements?: (updater: (els: DocElement[]) => DocElement[]) => void;
   /** Fired when a canvas drag/resize gesture starts or ends (for autosave/strip isolation). */
   onGestureChange?: (active: boolean) => void;
+  /**
+   * Continuous multi-page canvas: parent may move elements to another page on drop.
+   * Return true if the parent applied the update (skip same-page position commit).
+   */
+  onElementsDragEnd?: (info: {
+    elementIds: string[];
+    positions: Record<string, { x_pct: number; y_pct: number }>;
+    clientX: number;
+    clientY: number;
+  }) => boolean;
   /** Optional project context for the canvas (unused for side token panel; ribbon handles tokens). */
   projectId?: string | null;
   /** Document signer roles for chip labels/colors. */
   signerRoles?: DocumentSignerRoleDef[];
+  /**
+   * How inline text editing ends.
+   * - require_done: keep editing until Done / Escape (default)
+   * - click_outside: finish when clicking away from the text box
+   */
+  textEditExitMode?: 'require_done' | 'click_outside';
+  /** Magnetically align elements to neighbors/margins while dragging. */
+  snapToGuides?: boolean;
+  /** Show red alignment guide lines while dragging (when snapping finds a match). */
+  showDragGuides?: boolean;
 };
 
 const A4_ASPECT = 210 / 297;
@@ -2580,6 +2608,7 @@ export default function DocumentPreview({
   elements,
   margins,
   blockAreasVisible = true,
+  marginsVisible = true,
   lockBlockElements = false,
   showElementOptionsPopover = true,
   onCanvasWidthPxChange,
@@ -2587,6 +2616,7 @@ export default function DocumentPreview({
   zoom = 1,
   onElementClick,
   onCanvasClick,
+  onPasteAnchorPoint,
   selectedElementIds,
   onUpdateElement,
   onRemoveElement,
@@ -2602,13 +2632,34 @@ export default function DocumentPreview({
   onInsertImages,
   onBatchUpdateElements,
   onGestureChange,
+  onElementsDragEnd,
   projectId = null,
   signerRoles = [],
+  textEditExitMode = 'require_done',
+  snapToGuides = true,
+  showDragGuides = true,
 }: DocumentPreviewProps) {
   /** No mutation callbacks wired up (view-only mode) — hard-block selection, drag, resize, and hover affordances. */
   const isViewOnly = !onUpdateElement && !onBatchUpdateElements;
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const clientPointToCanvasPct = useCallback((clientX: number, clientY: number) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect?.width || !rect?.height) return null;
+    const x_pct = ((clientX - rect.left) / rect.width) * 100;
+    const y_pct = ((clientY - rect.top) / rect.height) * 100;
+    return {
+      x_pct: Math.max(0, Math.min(100, x_pct)),
+      y_pct: Math.max(0, Math.min(100, y_pct)),
+    };
+  }, []);
+  const reportPasteAnchor = useCallback(
+    (clientX: number, clientY: number) => {
+      const point = clientPointToCanvasPct(clientX, clientY);
+      if (point) onPasteAnchorPoint?.(point);
+    },
+    [clientPointToCanvasPct, onPasteAnchorPoint],
+  );
   const [canvasWidthPx, setCanvasWidthPx] = useState<number>(REFERENCE_CANVAS_WIDTH_PX);
   const [imageDropActive, setImageDropActive] = useState(false);
   const imageDropDepthRef = useRef(0);
@@ -2631,6 +2682,10 @@ export default function DocumentPreview({
     historyPushed: boolean;
     /** Set on element pointerup when gesture was a click (select). */
     selectOnClickId?: string | null;
+    /** Modifiers from pointerdown — needed because commit calls onElementClick without the DOM event. */
+    selectModifiers?: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean };
+    lastClientX: number;
+    lastClientY: number;
   } | null>(null);
   const resizeRef = useRef<{
     elementId: string;
@@ -2664,8 +2719,14 @@ export default function DocumentPreview({
   onBatchUpdateElementsRef.current = onBatchUpdateElements;
   const onBeginUserActionRef = useRef(onBeginUserAction);
   onBeginUserActionRef.current = onBeginUserAction;
+  const snapToGuidesRef = useRef(snapToGuides);
+  snapToGuidesRef.current = snapToGuides;
+  const showDragGuidesRef = useRef(showDragGuides);
+  showDragGuidesRef.current = showDragGuides;
   const onGestureChangeRef = useRef(onGestureChange);
   onGestureChangeRef.current = onGestureChange;
+  const onElementsDragEndRef = useRef(onElementsDragEnd);
+  onElementsDragEndRef.current = onElementsDragEnd;
   const dragGuideLinesRef = useRef<{ v: number[]; h: number[] } | null>(null);
   /** Live geometry during drag/resize so React re-renders (guides) do not snap back to committed props. */
   const [gestureGeom, setGestureGeom] = useState<
@@ -2739,7 +2800,10 @@ export default function DocumentPreview({
     [editingElementId],
   );
 
-  /** Keep caret in the text block when clicking the canvas outside (edit mode stays active). */
+  /**
+   * require_done: keep caret in the text block when clicking the canvas outside.
+   * click_outside: end editing when clicking away (formatting strip / overlays still ignored).
+   */
   useEffect(() => {
     if (!editingElementId) return;
     const onPointerDownCapture = (e: PointerEvent) => {
@@ -2756,11 +2820,15 @@ export default function DocumentPreview({
         const otherId = otherTextBox.getAttribute(DOCUMENT_TEXT_ELEMENT_ATTR);
         if (otherId && otherId !== editingElementId) return;
       }
+      if (textEditExitMode === 'click_outside') {
+        setEditingElementId(null);
+        return;
+      }
       e.preventDefault();
     };
     document.addEventListener('pointerdown', onPointerDownCapture, true);
     return () => document.removeEventListener('pointerdown', onPointerDownCapture, true);
-  }, [editingElementId]);
+  }, [editingElementId, textEditExitMode, setEditingElementId]);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -2833,8 +2901,12 @@ export default function DocumentPreview({
         return;
       }
       if (isOtherElementWhileEditing(el.id)) {
-        notifyBlockedByTextEdit();
-        return;
+        if (textEditExitMode === 'click_outside') {
+          commitInlineEdit();
+        } else {
+          notifyBlockedByTextEdit();
+          return;
+        }
       }
       onPageInteraction?.();
       if (e.button !== 0) return;
@@ -2845,6 +2917,7 @@ export default function DocumentPreview({
         return;
       }
       if (target.closest('textarea') || target.closest('input') || target.closest('[contenteditable="true"]')) return;
+      reportPasteAnchor(e.clientX, e.clientY);
       // Locked / position-locked: no drag, but capture pointer so click still selects (unlock, ribbon, etc.).
       const movingIds = el.locked || el.lockPosition
         ? []
@@ -2867,10 +2940,17 @@ export default function DocumentPreview({
         startY: e.clientY,
         hasMoved: false,
         historyPushed: false,
+        selectModifiers: {
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
+        },
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
       };
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     },
-    [isViewOnly, lockBlockElements, selectedElementIds, elements, onPageInteraction, isOtherElementWhileEditing, editingElementId, notifyBlockedByTextEdit]
+    [isViewOnly, lockBlockElements, selectedElementIds, elements, onPageInteraction, isOtherElementWhileEditing, editingElementId, notifyBlockedByTextEdit, reportPasteAnchor, textEditExitMode, commitInlineEdit]
   );
 
   const handleResizePointerDown = useCallback(
@@ -2878,8 +2958,12 @@ export default function DocumentPreview({
       e.stopPropagation();
       if (isViewOnly) return;
       if (isOtherElementWhileEditing(el.id)) {
-        notifyBlockedByTextEdit();
-        return;
+        if (textEditExitMode === 'click_outside') {
+          commitInlineEdit();
+        } else {
+          notifyBlockedByTextEdit();
+          return;
+        }
       }
       onPageInteraction?.();
       if (e.button !== 0) return;
@@ -2901,7 +2985,7 @@ export default function DocumentPreview({
       };
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     },
-    [isViewOnly, lockBlockElements, onPageInteraction, isOtherElementWhileEditing, notifyBlockedByTextEdit],
+    [isViewOnly, lockBlockElements, onPageInteraction, isOtherElementWhileEditing, notifyBlockedByTextEdit, textEditExitMode, commitInlineEdit],
   );
 
   const handleRotatePointerDown = useCallback(
@@ -2910,8 +2994,12 @@ export default function DocumentPreview({
       e.preventDefault();
       if (isViewOnly) return;
       if (isOtherElementWhileEditing(el.id)) {
-        notifyBlockedByTextEdit();
-        return;
+        if (textEditExitMode === 'click_outside') {
+          commitInlineEdit();
+        } else {
+          notifyBlockedByTextEdit();
+          return;
+        }
       }
       onPageInteraction?.();
       if (e.button !== 0) return;
@@ -2938,7 +3026,7 @@ export default function DocumentPreview({
       };
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     },
-    [isViewOnly, lockBlockElements, onPageInteraction, isOtherElementWhileEditing, notifyBlockedByTextEdit],
+    [isViewOnly, lockBlockElements, onPageInteraction, isOtherElementWhileEditing, notifyBlockedByTextEdit, textEditExitMode, commitInlineEdit],
   );
 
   const onElementClickRef = useRef(onElementClick);
@@ -2948,21 +3036,49 @@ export default function DocumentPreview({
     const drag = dragRef.current;
     if (!drag) return;
     const selectId = !drag.hasMoved ? drag.selectOnClickId ?? null : null;
+    const selectModifiers = drag.selectModifiers;
     if (drag.hasMoved && Object.keys(drag.livePositions).length > 0) {
       const patches = drag.livePositions;
-      const batch = onBatchUpdateElementsRef.current;
-      const single = onUpdateElementRef.current;
-      if (batch) {
-        batch((prev) =>
-          prev.map((el) => {
-            const p = patches[el.id];
-            return p ? { ...el, x_pct: p.x_pct, y_pct: p.y_pct } : el;
-          }),
-        );
-      } else if (single) {
-        Object.entries(patches).forEach(([id, p]) => {
-          single(id, (el) => ({ ...el, x_pct: p.x_pct, y_pct: p.y_pct }));
-        });
+      const transferred = onElementsDragEndRef.current?.({
+        elementIds: drag.movingIds,
+        positions: patches,
+        clientX: drag.lastClientX,
+        clientY: drag.lastClientY,
+      });
+      if (!transferred) {
+        // Same page: clamp back into content bounds (cross-page drag may have gone off-canvas).
+        const elementsNow = elementsRef.current;
+        const marginsNow = marginsRef.current;
+        const clamped: Record<string, { x_pct: number; y_pct: number }> = {};
+        for (const [id, p] of Object.entries(patches)) {
+          const el = elementsNow.find((x) => x.id === id);
+          if (!el) {
+            clamped[id] = p;
+            continue;
+          }
+          const w = el.width_pct ?? 80;
+          const h = el.height_pct ?? 8;
+          const b =
+            el.type === 'block' ? contentBoundsBlock(w, h) : contentBounds(marginsNow, w, h);
+          clamped[id] = {
+            x_pct: Math.max(b.minX, Math.min(b.maxX, p.x_pct)),
+            y_pct: Math.max(b.minY, Math.min(b.maxY, p.y_pct)),
+          };
+        }
+        const batch = onBatchUpdateElementsRef.current;
+        const single = onUpdateElementRef.current;
+        if (batch) {
+          batch((prev) =>
+            prev.map((el) => {
+              const p = clamped[el.id];
+              return p ? { ...el, x_pct: p.x_pct, y_pct: p.y_pct } : el;
+            }),
+          );
+        } else if (single) {
+          Object.entries(clamped).forEach(([id, p]) => {
+            single(id, (el) => ({ ...el, x_pct: p.x_pct, y_pct: p.y_pct }));
+          });
+        }
       }
       onGestureChangeRef.current?.(false);
     } else if (drag.historyPushed) {
@@ -2971,7 +3087,10 @@ export default function DocumentPreview({
     dragRef.current = null;
     setGuidesIfChanged(null);
     setGestureGeom({});
-    if (selectId) onElementClickRef.current?.(selectId);
+    if (selectId) {
+      // Pass modifiers from pointerdown — DOM event is gone by commit time.
+      onElementClickRef.current?.(selectId, selectModifiers);
+    }
   }, [setGuidesIfChanged]);
 
   const commitResizeGesture = useCallback(() => {
@@ -3054,6 +3173,17 @@ export default function DocumentPreview({
       const drag = dragRef.current;
       if (!drag || !canvasRef.current) return false;
       if (drag.movingIds.length === 0) return true;
+      drag.lastClientX = e.clientX;
+      drag.lastClientY = e.clientY;
+      const allowCrossPage = typeof onElementsDragEndRef.current === 'function';
+      // Auto-scroll continuous canvas while dragging toward another page.
+      if (allowCrossPage && embedded && embedScrollParentRef?.current) {
+        const sc = embedScrollParentRef.current;
+        const sr = sc.getBoundingClientRect();
+        const edge = 56;
+        if (e.clientY < sr.top + edge) sc.scrollTop -= 18;
+        else if (e.clientY > sr.bottom - edge) sc.scrollTop += 18;
+      }
       const elementsNow = elementsRef.current;
       const marginsNow = marginsRef.current;
       const rect = canvasRef.current.getBoundingClientRect();
@@ -3064,15 +3194,25 @@ export default function DocumentPreview({
         else dx = 0;
       }
       const bbox = getGroupBbox(drag.movingIds, drag.startPositions, elementsNow, dx, dy);
-      const { vertical: refV, horizontal: refH } = getReferenceLines(
-        elementsNow,
-        drag.movingIds,
-        marginsNow,
-        bbox,
-      );
-      const snapped = computeSnap(bbox, refV, refH, dx, dy);
-      const hasGuides = snapped.guides.v.length > 0 || snapped.guides.h.length > 0;
-      setGuidesIfChanged(hasGuides ? snapped.guides : null);
+      if (snapToGuidesRef.current) {
+        const { vertical: refV, horizontal: refH } = getReferenceLines(
+          elementsNow,
+          drag.movingIds,
+          marginsNow,
+          bbox,
+        );
+        const snapped = computeSnap(bbox, refV, refH, dx, dy);
+        dx = snapped.dx;
+        dy = snapped.dy;
+        if (showDragGuidesRef.current) {
+          const hasGuides = snapped.guides.v.length > 0 || snapped.guides.h.length > 0;
+          setGuidesIfChanged(hasGuides ? snapped.guides : null);
+        } else {
+          setGuidesIfChanged(null);
+        }
+      } else {
+        setGuidesIfChanged(null);
+      }
       const movedEnough = Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5;
       if (!drag.historyPushed && !movedEnough) return true;
       if (movedEnough) {
@@ -3094,20 +3234,25 @@ export default function DocumentPreview({
         const h = el.height_pct ?? 8;
         const b = isBlock ? contentBoundsBlock(w, h) : contentBounds(marginsNow, w, h);
         const desiredX = Math.max(b.minX, Math.min(b.maxX, pos.x_pct + dx));
-        const desiredY = Math.max(b.minY, Math.min(b.maxY, pos.y_pct + dy));
+        // Allow Y past page edges so the gesture can cross into the next/prev page.
+        const desiredY = allowCrossPage
+          ? Math.max(-80, Math.min(180, pos.y_pct + dy))
+          : Math.max(b.minY, Math.min(b.maxY, pos.y_pct + dy));
         const current = drag.livePositions[elementId] ?? pos;
         const resolved = isBlock
           ? { x_pct: desiredX, y_pct: desiredY }
-          : resolveMoveAgainstBlocks(
-              desiredX,
-              desiredY,
-              w,
-              h,
-              blocks,
-              elementId,
-              current.x_pct,
-              current.y_pct,
-            );
+          : allowCrossPage
+            ? { x_pct: desiredX, y_pct: desiredY }
+            : resolveMoveAgainstBlocks(
+                desiredX,
+                desiredY,
+                w,
+                h,
+                blocks,
+                elementId,
+                current.x_pct,
+                current.y_pct,
+              );
         drag.livePositions[elementId] = resolved;
         applyElementBoxToDom(elementId, resolved);
       });
@@ -3286,23 +3431,12 @@ export default function DocumentPreview({
   }, [embedded, embedScrollParentRef]);
 
   const scrollAreaClassName = embedded
-    ? `flex w-full flex-shrink-0 items-center justify-center px-4 sm:px-6 ${editorCanvasScrollAreaClass} ${spaceDown ? 'cursor-grab' : ''}`
+    ? `flex w-full flex-shrink-0 items-center justify-center px-2 sm:px-3 ${editorCanvasScrollAreaClass} ${spaceDown ? 'cursor-grab' : ''}`
     : `flex min-h-0 flex-1 items-start justify-center overflow-auto ${editorCanvasScrollAreaClass} px-8 pt-5 pb-12 sm:px-16 sm:pt-6 sm:pb-16 ${spaceDown ? 'cursor-grab' : ''}`;
 
   const outerChromeClass = embedded
     ? 'flex w-full min-w-0 flex-shrink-0 flex-col'
     : 'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm ring-1 ring-slate-900/[0.04]';
-
-  const clientPointToCanvasPct = useCallback((clientX: number, clientY: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect?.width || !rect?.height) return null;
-    const x_pct = ((clientX - rect.left) / rect.width) * 100;
-    const y_pct = ((clientY - rect.top) / rect.height) * 100;
-    return {
-      x_pct: Math.max(0, Math.min(100, x_pct)),
-      y_pct: Math.max(0, Math.min(100, y_pct)),
-    };
-  }, []);
 
   const handleImageDragEnter = useCallback(
     (e: DragEvent) => {
@@ -3388,10 +3522,17 @@ export default function DocumentPreview({
           if (e.target === e.currentTarget) {
             if (embedded) onPageInteraction?.();
             if (editingElementId) {
+              if (textEditExitMode === 'click_outside') {
+                commitInlineEdit();
+                onCanvasClick?.(clientPointToCanvasPct(e.clientX, e.clientY) ?? undefined);
+                return;
+              }
               notifyBlockedByTextEdit();
               return;
             }
-            onCanvasClick?.();
+            const position = clientPointToCanvasPct(e.clientX, e.clientY) ?? undefined;
+            if (position) onPasteAnchorPoint?.(position);
+            onCanvasClick?.(position);
           }
         }}
         onPointerDown={(e) => {
@@ -3425,6 +3566,7 @@ export default function DocumentPreview({
       >
         <div
           ref={canvasRef}
+          data-doc-page-canvas
           className={`relative flex-shrink-0 select-none overflow-visible rounded-xl bg-white shadow-[0_12px_40px_-12px_rgba(15,23,42,0.12),0_4px_16px_-4px_rgba(15,23,42,0.08),inset_0_1px_0_rgba(255,255,255,1)] ring-1 ring-slate-900/[0.06] ${
             imageDropActive ? 'ring-2 ring-brand-red/45' : ''
           }`}
@@ -3442,10 +3584,17 @@ export default function DocumentPreview({
             if (e.target === e.currentTarget) {
               if (embedded) onPageInteraction?.();
               if (editingElementId) {
+                if (textEditExitMode === 'click_outside') {
+                  commitInlineEdit();
+                  onCanvasClick?.(clientPointToCanvasPct(e.clientX, e.clientY) ?? undefined);
+                  return;
+                }
                 notifyBlockedByTextEdit();
                 return;
               }
-              onCanvasClick?.();
+              const position = clientPointToCanvasPct(e.clientX, e.clientY) ?? undefined;
+              if (position) onPasteAnchorPoint?.(position);
+              onCanvasClick?.(position);
             }
           }}
         >
@@ -3466,7 +3615,7 @@ export default function DocumentPreview({
           {!backgroundUrl && (
             <div className="pointer-events-none absolute inset-0 rounded-xl bg-gradient-to-br from-white to-slate-100" />
           )}
-          {margins && (
+          {margins && marginsVisible && (
             <>
               {/* Off-limits margin bands: soft diagonal hatch */}
               {(margins.left_pct ?? 0) > 0 && (
@@ -3646,7 +3795,9 @@ export default function DocumentPreview({
                     const textLines = contentLines(el.content);
                     const lineStyles = effectiveLineListStyles(el);
                     const editHint =
-                      'Enter: new line. Click Done or press Escape to finish editing.';
+                      textEditExitMode === 'click_outside'
+                        ? 'Enter: new line. Click outside or press Escape to finish editing.'
+                        : 'Enter: new line. Click Done or press Escape to finish editing.';
                     return (
                       <div
                         className="relative flex h-full w-full flex-col"
@@ -3818,15 +3969,19 @@ export default function DocumentPreview({
                   </div>
                 ) : (
                   el.content && (
-                    <QueuedDocumentImage
-                      fileId={el.content}
-                      width={DOCUMENT_DISPLAY_IMAGE_WIDTH}
-                      className="pointer-events-none h-full w-full"
-                      style={{
-                        objectFit: el.imageFit ?? 'contain',
-                        objectPosition: el.imagePosition ?? '50% 50%',
-                      }}
-                    />
+                    // Keep overflow clipped here so contain/cover/fill/none still apply while
+                    // the selected frame uses overflow-visible for resize/rotate handles.
+                    <div className="pointer-events-none h-full w-full overflow-hidden rounded-[inherit]">
+                      <QueuedDocumentImage
+                        fileId={el.content}
+                        width={DOCUMENT_DISPLAY_IMAGE_WIDTH}
+                        className="h-full w-full"
+                        style={{
+                          objectFit: el.imageFit ?? 'contain',
+                          objectPosition: el.imagePosition ?? '50% 50%',
+                        }}
+                      />
+                    </div>
                   )
                 )}
                 {showHandles &&

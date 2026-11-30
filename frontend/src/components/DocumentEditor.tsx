@@ -2,6 +2,7 @@ import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, for
 import { createPortal, flushSync } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useNavigateBack } from '@/hooks/useNavigateBack';
+import { standaloneDocumentEditorPath } from '@/lib/documentCreateScope';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, getToken, withFileAccessToken, ApiError, getApiErrorCode, isDocumentConcurrencyError } from '@/lib/api';
 import { documentFileThumbnailPath } from '@/lib/documentDisplayImage';
@@ -15,6 +16,7 @@ import { useConfirm } from '@/components/ConfirmProvider';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { useDocumentAutoSave, type DocumentSaveStatus } from '@/hooks/useDocumentAutoSave';
 import { useDocumentMediaLoading } from '@/hooks/useDocumentMediaLoading';
+import { useDocumentEditorPreferences } from '@/hooks/useDocumentEditorPreferences';
 import DocumentPreview from '@/components/DocumentPreview';
 import RenameDocumentModal from '@/components/RenameDocumentModal';
 import DocumentPagesStrip from '@/components/DocumentPagesStrip';
@@ -39,12 +41,14 @@ import {
 import { readDocumentCreatorClipboard, writeDocumentCreatorClipboard } from '@/utils/documentCreatorClipboard';
 import OverlayPortal from '@/components/OverlayPortal';
 import DocumentEditorRibbon from '@/components/document-editor/DocumentEditorRibbon';
-import InsertFromFieldReportDialog from '@/components/document-editor/InsertFromFieldReportDialog';
+import InsertFromFieldReportDialog, {
+  type FieldReportInsertPayload,
+} from '@/components/document-editor/InsertFromFieldReportDialog';
 import {
+  buildFilledFieldReportPages,
   buildOverflowPhotoElements,
   fillFieldReportPhotoSlots,
 } from '@/lib/fillFieldReportPhotoSlots';
-import type { FieldworkPhotoObservation } from '@/types/fieldwork';
 import DocumentExportPdfOverlay, {
   type DocumentExportPdfProgress,
 } from '@/components/document-editor/DocumentExportPdfOverlay';
@@ -343,6 +347,7 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
   const imagePickerOpenRef = useRef(false);
   /** True while canvas drag/resize is in progress (skip autosave dirtiness + freeze pages strip). */
   const canvasGestureActiveRef = useRef(false);
+  const [canvasGestureActive, setCanvasGestureActive] = useState(false);
   const [frozenStripPages, setFrozenStripPages] = useState<DocumentPage[] | null>(null);
   const [canvasWidthPxForExport, setCanvasWidthPxForExport] = useState<number>(910);
   /** Vertical scroll container when multiple pages are stacked (`DocumentPreview` embedded). */
@@ -351,10 +356,33 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
   /** Suppress IntersectionObserver page sync while sidebar scroll is in flight. */
   const pageScrollLockRef = useRef(false);
 
+  const finishTextEditing = useCallback(() => {
+    setTextEditingElementId(null);
+  }, []);
+
+  const {
+    textEditExitMode,
+    setTextEditExitMode,
+    snapToGuides,
+    setSnapToGuides,
+    showDragGuides,
+    setShowDragGuides,
+    defaultZoom,
+    setDefaultZoom,
+    isFetched: documentEditorPrefsFetched,
+  } = useDocumentEditorPreferences(!readOnly);
+
   const handlePreviewElementClick = useCallback(
-    (pageIndex: number | undefined, elementId: string, e?: React.PointerEvent) => {
+    (
+      pageIndex: number | undefined,
+      elementId: string,
+      e?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+    ) => {
       if (pageIndex != null) setCurrentPageIndex(pageIndex);
       if (textEditingElementId && textEditingElementId !== elementId) {
+        if (textEditExitMode === 'click_outside') {
+          finishTextEditing();
+        }
         setSelectedElementIds([elementId]);
         return;
       }
@@ -367,16 +395,16 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
         setSelectedElementIds([elementId]);
       }
     },
-    [textEditingElementId],
+    [textEditingElementId, textEditExitMode, finishTextEditing],
   );
 
-  const finishTextEditing = useCallback(() => {
-    setTextEditingElementId(null);
-  }, []);
-
   const notifyBlockedByTextEdit = useCallback(() => {
+    if (textEditExitMode === 'click_outside') {
+      finishTextEditing();
+      return;
+    }
     notifyTextEditBlocking(finishTextEditing);
-  }, [finishTextEditing]);
+  }, [finishTextEditing, textEditExitMode]);
 
   useEffect(() => {
     if (!textEditingElementId) dismissTextEditBlockingToast();
@@ -391,7 +419,25 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
     run();
     requestAnimationFrame(run);
   }, []);
-  const [zoom, setZoom] = useState<number>(0.75);
+  const [zoom, setZoom] = useState<number>(0.8);
+  const [marginsVisible, setMarginsVisible] = useState(true);
+  const [blockAreasVisible, setBlockAreasVisible] = useState(true);
+  const [documentInfoOpen, setDocumentInfoOpen] = useState(false);
+  const [duplicatingDocument, setDuplicatingDocument] = useState(false);
+  const zoomHydratedFromPrefsRef = useRef(false);
+  useEffect(() => {
+    if (readOnly || !documentEditorPrefsFetched || zoomHydratedFromPrefsRef.current) return;
+    zoomHydratedFromPrefsRef.current = true;
+    setZoom(defaultZoom);
+  }, [readOnly, documentEditorPrefsFetched, defaultZoom]);
+
+  const handleZoomChange = useCallback(
+    (next: number) => {
+      setZoom(next);
+      if (!readOnly) setDefaultZoom(next);
+    },
+    [readOnly, setDefaultZoom],
+  );
   const [dragLayerIndex, setDragLayerIndex] = useState<number | null>(null);
   /** Bumps when undo/redo stacks change so UI (e.g. ribbon buttons) re-renders. */
   const [historyRevision, setHistoryRevision] = useState(0);
@@ -411,6 +457,15 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
   const clipboardRef = useRef<DocElement[] | null>(null);
   /** Set on Ctrl/Cmd+V so the paste handler can paste copied elements when no image is on the clipboard. */
   const pasteShortcutRef = useRef(false);
+  /** Timestamp of last in-app Ctrl/Cmd+C — paste uses canvas click only if it happened after this. */
+  const copyStampRef = useRef(0);
+  /** Last click on a page canvas (Photoshop-style paste target). */
+  const pasteAnchorRef = useRef<{
+    x_pct: number;
+    y_pct: number;
+    pageIndex: number;
+    t: number;
+  } | null>(null);
 
   const newElementId = useCallback(() => {
     return `el-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -870,6 +925,7 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
   const handleCanvasGestureChange = useCallback(
     (active: boolean) => {
       canvasGestureActiveRef.current = active;
+      setCanvasGestureActive(active);
       if (active) {
         setFrozenStripPages(stateRef.current.pages);
       } else {
@@ -878,6 +934,135 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
       }
     },
     [isTemplate, readOnly, isDocHydrated, notifyEdited],
+  );
+
+  /** Drop dragged elements onto another page in the continuous canvas (returns true when transferred). */
+  const handleElementsDragEnd = useCallback(
+    (
+      fromPageIndex: number,
+      info: {
+        elementIds: string[];
+        positions: Record<string, { x_pct: number; y_pct: number }>;
+        clientX: number;
+        clientY: number;
+      },
+    ): boolean => {
+      const root = canvasScrollRef.current;
+      if (!root || info.elementIds.length === 0) return false;
+
+      const sections = Array.from(root.querySelectorAll<HTMLElement>('[data-page-index]'));
+      type PageHit = { idx: number; canvas: HTMLElement | null; rect: DOMRect };
+      const hits: PageHit[] = [];
+      for (const section of sections) {
+        const idx = Number(section.getAttribute('data-page-index'));
+        if (!Number.isFinite(idx)) continue;
+        const canvas = section.querySelector<HTMLElement>('[data-doc-page-canvas]');
+        const hitEl = canvas ?? section;
+        hits.push({ idx, canvas, rect: hitEl.getBoundingClientRect() });
+      }
+
+      let toPageIndex = fromPageIndex;
+      let targetCanvas: HTMLElement | null = null;
+      let overAnyPage = false;
+      for (const hit of hits) {
+        const r = hit.rect;
+        if (
+          info.clientX >= r.left &&
+          info.clientX <= r.right &&
+          info.clientY >= r.top &&
+          info.clientY <= r.bottom
+        ) {
+          overAnyPage = true;
+          toPageIndex = hit.idx;
+          targetCanvas = hit.canvas;
+          break;
+        }
+      }
+
+      // Pointer in the gutter between pages → nearest page by vertical distance.
+      if (!overAnyPage && hits.length > 1) {
+        let best: { idx: number; dist: number; canvas: HTMLElement | null } | null = null;
+        for (const hit of hits) {
+          const cy = (hit.rect.top + hit.rect.bottom) / 2;
+          const dist = Math.abs(info.clientY - cy);
+          if (!best || dist < best.dist) {
+            best = { idx: hit.idx, dist, canvas: hit.canvas };
+          }
+        }
+        if (best) {
+          toPageIndex = best.idx;
+          targetCanvas = best.canvas;
+        }
+      }
+
+      if (toPageIndex === fromPageIndex || !Number.isFinite(toPageIndex)) return false;
+
+      const sourceCanvas = sections
+        .find((s) => Number(s.getAttribute('data-page-index')) === fromPageIndex)
+        ?.querySelector<HTMLElement>('[data-doc-page-canvas]');
+      if (!sourceCanvas) return false;
+      // Target may still be mounting — fall back to source-sized mapping using section box.
+      if (!targetCanvas) {
+        const section = sections.find((s) => Number(s.getAttribute('data-page-index')) === toPageIndex);
+        targetCanvas = section?.querySelector<HTMLElement>('[data-doc-page-canvas]') ?? null;
+      }
+      if (!targetCanvas) return false;
+
+      const sourceRect = sourceCanvas.getBoundingClientRect();
+      const targetRect = targetCanvas.getBoundingClientRect();
+      if (!sourceRect.width || !sourceRect.height || !targetRect.width || !targetRect.height) {
+        return false;
+      }
+
+      const moving = new Set(info.elementIds);
+      const sourcePage = stateRef.current.pages[fromPageIndex];
+      if (!sourcePage) return false;
+      const movedEls: DocElement[] = [];
+      for (const el of sourcePage.elements ?? []) {
+        if (!moving.has(el.id)) continue;
+        const pos = info.positions[el.id] ?? {
+          x_pct: el.x_pct ?? 0,
+          y_pct: el.y_pct ?? 0,
+        };
+        const w = el.width_pct ?? 10;
+        const h = el.height_pct ?? 8;
+        const clientX = sourceRect.left + (pos.x_pct / 100) * sourceRect.width;
+        const clientY = sourceRect.top + (pos.y_pct / 100) * sourceRect.height;
+        let x_pct = ((clientX - targetRect.left) / targetRect.width) * 100;
+        let y_pct = ((clientY - targetRect.top) / targetRect.height) * 100;
+        x_pct = Math.max(0, Math.min(100 - w, x_pct));
+        y_pct = Math.max(0, Math.min(100 - h, y_pct));
+        movedEls.push({ ...el, x_pct, y_pct });
+      }
+      if (!movedEls.length) return false;
+
+      setPages((prev) => {
+        const next = prev.map((page, i) => {
+          if (i === fromPageIndex) {
+            return {
+              ...page,
+              elements: (page.elements ?? []).filter((el) => !moving.has(el.id)),
+            };
+          }
+          if (i === toPageIndex) {
+            const kept = (page.elements ?? []).filter((el) => !moving.has(el.id));
+            return { ...page, elements: [...kept, ...movedEls] };
+          }
+          return page;
+        });
+        return next;
+      });
+      setCurrentPageIndex(toPageIndex);
+      setSelectedElementIds(movedEls.map((el) => el.id));
+      pasteAnchorRef.current = {
+        x_pct: movedEls[0]?.x_pct ?? 10,
+        y_pct: movedEls[0]?.y_pct ?? 10,
+        pageIndex: toPageIndex,
+        t: Date.now(),
+      };
+      return true;
+    },
+    [],
   );
 
   useImperativeHandle(
@@ -1204,9 +1389,10 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
   const mediaLoading = useDocumentMediaLoading(canvasMediaUrls);
 
   // Keyboard shortcuts: Delete, Arrow keys, Undo/Redo, Copy/Paste/Duplicate
+  // Template page-layout editor uses the same shortcuts (incl. blocks); only true read-only disables them.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (readOnly || isTemplate) return;
+      if (readOnly) return;
       // ImagePicker / ImageEditor own the keyboard while open — do not delete/move canvas elements underneath.
       if (imagePickerOpenRef.current) return;
       const t = e.target as HTMLElement | null;
@@ -1300,7 +1486,7 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
         redo();
         return;
       }
-      // Copy/Paste/Duplicate for elements (multi-select supported)
+      // Copy/Paste/Duplicate/Cut/Select all for elements (multi-select supported)
       // Document mode excludes blocks; template mode allows them.
       const toCopy = isTemplate
         ? selectedEls
@@ -1311,8 +1497,29 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
           const clones = toCopy.map((el) => JSON.parse(JSON.stringify(el)) as DocElement);
           clipboardRef.current = clones;
           writeDocumentCreatorClipboard(clones);
+          copyStampRef.current = Date.now();
           toast.success(toCopy.length === 1 ? 'Copied.' : `Copied ${toCopy.length} elements.`);
         }
+        return;
+      }
+      if (key === 'x') {
+        const unlocked = toCopy.filter((el) => !el.locked);
+        if (unlocked.length === 0) return;
+        e.preventDefault();
+        const clones = unlocked.map((el) => JSON.parse(JSON.stringify(el)) as DocElement);
+        clipboardRef.current = clones;
+        writeDocumentCreatorClipboard(clones);
+        copyStampRef.current = Date.now();
+        pushHistory();
+        const removeIds = new Set(unlocked.map((el) => el.id));
+        const idx = stateRef.current.currentPageIndex;
+        const nextPages = stateRef.current.pages.map((p, i) =>
+          i === idx ? { ...p, elements: (p.elements ?? []).filter((el) => !removeIds.has(el.id)) } : p,
+        );
+        setPages(nextPages);
+        setSignerRoles((prev) => pruneUnusedSigners(prev, nextPages));
+        setSelectedElementIds([]);
+        toast.success(unlocked.length === 1 ? 'Cut.' : `Cut ${unlocked.length} elements.`);
         return;
       }
       if (key === 'd') {
@@ -1334,6 +1541,13 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
           return next;
         });
         setSelectedElementIds(clones.map((c) => c.id));
+        return;
+      }
+      if (key === 'a') {
+        e.preventDefault();
+        const pageEls = stateRef.current.pages[stateRef.current.currentPageIndex]?.elements ?? [];
+        const ids = (isTemplate ? pageEls : pageEls.filter((el) => el.type !== 'block')).map((el) => el.id);
+        setSelectedElementIds(ids);
         return;
       }
       if (key === 'v') {
@@ -1398,22 +1612,31 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
     pageSectionRefs.current[index] = el;
   }, []);
 
+  const syncContinuousPageSectionHeights = useCallback(() => {
+    const root = canvasScrollRef.current;
+    if (!root) return;
+    const viewportH = root.clientHeight;
+    if (viewportH <= 0) return;
+    const lastIndex = pages.length - 1;
+    pageSectionRefs.current.forEach((el, i) => {
+      if (!el) return;
+      // Only the last page needs viewport min-height so it can scroll flush to the top.
+      // Applying it to every page created huge gaps when zoomed out.
+      el.style.minHeight = i === lastIndex ? `${viewportH}px` : '';
+    });
+  }, [pages.length]);
+
   const scrollToPageSection = useCallback((index: number, behavior: ScrollBehavior = 'smooth') => {
     const root = canvasScrollRef.current;
     const section = pageSectionRefs.current[index];
     if (!root || !section) return;
-    const viewportH = root.clientHeight;
-    if (viewportH > 0) {
-      pageSectionRefs.current.forEach((el) => {
-        if (el) el.style.minHeight = `${viewportH}px`;
-      });
-    }
+    syncContinuousPageSectionHeights();
     pageScrollLockRef.current = true;
     root.scrollTo({ top: section.offsetTop, behavior });
     window.setTimeout(() => {
       pageScrollLockRef.current = false;
     }, behavior === 'smooth' ? 520 : 0);
-  }, []);
+  }, [syncContinuousPageSectionHeights]);
 
   const handlePageSelect = useCallback(
     (index: number) => {
@@ -1449,22 +1672,18 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
     if (!useContinuousPageCanvas) return;
     const root = canvasScrollRef.current;
     if (!root) return;
-    const syncSectionHeights = () => {
-      const h = root.clientHeight;
-      if (h <= 0) return;
-      pageSectionRefs.current.forEach((el) => {
-        if (el) el.style.minHeight = `${h}px`;
-      });
-    };
-    syncSectionHeights();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSectionHeights) : null;
+    syncContinuousPageSectionHeights();
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => syncContinuousPageSectionHeights())
+        : null;
     ro?.observe(root);
-    window.addEventListener('resize', syncSectionHeights);
+    window.addEventListener('resize', syncContinuousPageSectionHeights);
     return () => {
       ro?.disconnect();
-      window.removeEventListener('resize', syncSectionHeights);
+      window.removeEventListener('resize', syncContinuousPageSectionHeights);
     };
-  }, [useContinuousPageCanvas, pages.length]);
+  }, [useContinuousPageCanvas, pages.length, zoom, syncContinuousPageSectionHeights]);
 
   useLayoutEffect(() => {
     if (!useContinuousPageCanvas) return;
@@ -2009,9 +2228,10 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
     handleAddElement(createImagePlaceholder());
   }, [handleAddElement]);
 
-  /** Prefer Quotation photo_N/caption_N slots; overflow falls back to free image+text dump. */
+  /** Prefer Field Report template pages (cloned as needed); else fill existing photo_N slots / overflow dump. */
   const handleInsertFromFieldReportPhotos = useCallback(
-    (photos: FieldworkPhotoObservation[]) => {
+    (payload: FieldReportInsertPayload) => {
+      const photos = payload.photos || [];
       if (!photos.length || readOnly) return;
       if (textEditingElementId) {
         notifyBlockedByTextEdit();
@@ -2019,6 +2239,51 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
       }
       const currentPages = stateRef.current.pages;
       const pageIndex = stateRef.current.currentPageIndex;
+
+      // Dedicated Field Report layout: clone slotted pages and splice before/after current.
+      if (payload.layoutPages?.length) {
+        const { pages: filled, filledCount, overflow } = buildFilledFieldReportPages(
+          payload.layoutPages,
+          photos
+        );
+        if (!filledCount && !filled.length) {
+          toast.error('No photos to insert.');
+          return;
+        }
+        const insertAt =
+          payload.insertPosition === 'before'
+            ? pageIndex
+            : Math.min(pageIndex + 1, currentPages.length);
+        let nextPages = [
+          ...currentPages.slice(0, insertAt),
+          ...filled,
+          ...currentPages.slice(insertAt),
+        ];
+        // Rare: leftover if layout had 0 slots somehow — dump onto last inserted page.
+        if (overflow.length) {
+          const overflowEls = buildOverflowPhotoElements(overflow);
+          const target = Math.min(insertAt + Math.max(0, filled.length - 1), nextPages.length - 1);
+          nextPages = nextPages.map((p, i) =>
+            i === target ? { ...p, elements: [...(p.elements || []), ...overflowEls] } : p
+          );
+        }
+        pushHistory();
+        setPages(nextPages);
+        stateRef.current.pages = nextPages;
+        setCurrentPageIndex(insertAt);
+        toast.success(
+          filled.length === 1
+            ? `Inserted ${filledCount} photo${filledCount === 1 ? '' : 's'} from Field Report${
+                payload.documentTypeName ? ` (${payload.documentTypeName})` : ''
+              }.`
+            : `Inserted ${filled.length} pages · ${filledCount} photos from Field Report${
+                payload.documentTypeName ? ` (${payload.documentTypeName})` : ''
+              }.`
+        );
+        return;
+      }
+
+      // Legacy: fill empty slots already on the document.
       const { pages: slottedPages, filledCount, overflow } = fillFieldReportPhotoSlots(
         currentPages,
         photos
@@ -2069,8 +2334,8 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
       } else if (filledCount) {
         toast.success(
           filledCount === 1
-            ? 'Photo and caption filled into Quotation slot.'
-            : `Filled ${filledCount} Quotation photo slots.`
+            ? 'Photo and caption filled into Field Report slot.'
+            : `Filled ${filledCount} Field Report photo slots.`
         );
       } else {
         toast.success(
@@ -2236,25 +2501,223 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
     const buf = isTemplate ? raw : raw.filter((el) => el.type !== 'block');
     if (buf.length === 0) return;
     pushHistory();
-    const clones: DocElement[] = buf.map((src) => ({
-      ...(JSON.parse(JSON.stringify(src)) as DocElement),
-      id: newElementId(),
-      // Same geometry across documents/templates (no offset).
-      x_pct: src.x_pct ?? 0,
-      y_pct: src.y_pct ?? 0,
-      width_pct: src.width_pct,
-      height_pct: src.height_pct,
-    }));
+
+    const anchor = pasteAnchorRef.current;
+    const useAnchor = !!anchor && anchor.t > copyStampRef.current;
+    const groupMinX = Math.min(...buf.map((el) => el.x_pct ?? 0));
+    const groupMinY = Math.min(...buf.map((el) => el.y_pct ?? 0));
+    // If user clicked after copy → place group top-left at click. Else nudge so it is not stacked.
+    const dx = useAnchor ? anchor!.x_pct - groupMinX : 2;
+    const dy = useAnchor ? anchor!.y_pct - groupMinY : 2;
+    const targetPageIndex = useAnchor
+      ? Math.max(0, Math.min(stateRef.current.pages.length - 1, anchor!.pageIndex))
+      : stateRef.current.currentPageIndex;
+
+    const clones: DocElement[] = buf.map((src) => {
+      const w = src.width_pct ?? 0;
+      const h = src.height_pct ?? 0;
+      const x = Math.max(0, Math.min(100 - w, (src.x_pct ?? 0) + dx));
+      const y = Math.max(0, Math.min(100 - h, (src.y_pct ?? 0) + dy));
+      return {
+        ...(JSON.parse(JSON.stringify(src)) as DocElement),
+        id: newElementId(),
+        x_pct: x,
+        y_pct: y,
+        width_pct: src.width_pct,
+        height_pct: src.height_pct,
+      };
+    });
     setPages((prev) => {
       const next = [...prev];
-      const idx = stateRef.current.currentPageIndex;
-      if (!next[idx]) return prev;
-      const els = next[idx].elements ?? [];
-      next[idx] = { ...next[idx], elements: [...els, ...clones] };
+      if (!next[targetPageIndex]) return prev;
+      const els = next[targetPageIndex].elements ?? [];
+      next[targetPageIndex] = { ...next[targetPageIndex], elements: [...els, ...clones] };
       return next;
     });
+    if (targetPageIndex !== stateRef.current.currentPageIndex) {
+      setCurrentPageIndex(targetPageIndex);
+    }
     setSelectedElementIds(clones.map((c) => c.id));
   }, [newElementId, pushHistory, isTemplate]);
+
+  const getCopyableSelection = useCallback(() => {
+    const cur = stateRef.current;
+    const pageIdx =
+      (cur.selectedElementIds ?? []).length > 0
+        ? (() => {
+            for (let i = 0; i < cur.pages.length; i++) {
+              if ((cur.pages[i].elements ?? []).some((e) => cur.selectedElementIds.includes(e.id))) return i;
+            }
+            return cur.currentPageIndex;
+          })()
+        : cur.currentPageIndex;
+    const els = cur.pages[pageIdx]?.elements ?? [];
+    const selected = els.filter((e) => (cur.selectedElementIds ?? []).includes(e.id));
+    const copyable = isTemplate ? selected : selected.filter((el) => el.type !== 'block');
+    return { pageIdx, copyable };
+  }, [isTemplate]);
+
+  const copySelection = useCallback(() => {
+    const { copyable } = getCopyableSelection();
+    if (copyable.length === 0) return false;
+    const clones = copyable.map((el) => JSON.parse(JSON.stringify(el)) as DocElement);
+    clipboardRef.current = clones;
+    writeDocumentCreatorClipboard(clones);
+    copyStampRef.current = Date.now();
+    toast.success(copyable.length === 1 ? 'Copied.' : `Copied ${copyable.length} elements.`);
+    return true;
+  }, [getCopyableSelection]);
+
+  const duplicateSelection = useCallback(() => {
+    const { pageIdx, copyable } = getCopyableSelection();
+    if (copyable.length === 0) return;
+    pushHistory();
+    const clones: DocElement[] = copyable.map((src) => ({
+      ...(JSON.parse(JSON.stringify(src)) as DocElement),
+      id: newElementId(),
+      x_pct: Math.min(100 - (src.width_pct ?? 0), (src.x_pct ?? 0) + 1),
+      y_pct: Math.min(100 - (src.height_pct ?? 0), (src.y_pct ?? 0) + 1),
+    }));
+    updateElementsAtPageIndex(pageIdx, (prev) => [...prev, ...clones]);
+    setCurrentPageIndex(pageIdx);
+    setSelectedElementIds(clones.map((c) => c.id));
+  }, [getCopyableSelection, pushHistory, newElementId, updateElementsAtPageIndex]);
+
+  const cutSelection = useCallback(() => {
+    const { pageIdx, copyable } = getCopyableSelection();
+    if (copyable.length === 0) return;
+    const unlocked = copyable.filter((el) => !el.locked);
+    if (unlocked.length === 0) {
+      toast.error('Unlock elements before cutting.');
+      return;
+    }
+    const clones = unlocked.map((el) => JSON.parse(JSON.stringify(el)) as DocElement);
+    clipboardRef.current = clones;
+    writeDocumentCreatorClipboard(clones);
+    copyStampRef.current = Date.now();
+    pushHistory();
+    const removeIds = new Set(unlocked.map((el) => el.id));
+    const nextPages = stateRef.current.pages.map((p, i) =>
+      i === pageIdx ? { ...p, elements: (p.elements ?? []).filter((el) => !removeIds.has(el.id)) } : p,
+    );
+    setPages(nextPages);
+    pruneSignersFromPages(nextPages);
+    setSelectedElementIds([]);
+    toast.success(unlocked.length === 1 ? 'Cut.' : `Cut ${unlocked.length} elements.`);
+  }, [getCopyableSelection, pushHistory, pruneSignersFromPages]);
+
+  const selectAllOnPage = useCallback(() => {
+    const cur = stateRef.current;
+    const els = cur.pages[cur.currentPageIndex]?.elements ?? [];
+    const ids = (isTemplate ? els : els.filter((el) => el.type !== 'block')).map((el) => el.id);
+    setSelectedElementIds(ids);
+  }, [isTemplate]);
+
+  const handleDistributeSelected = useCallback(
+    (axis: 'horizontal' | 'vertical') => {
+      const pageIdx =
+        selectedElementIds.length > 0
+          ? findPageIndexForElement(selectedElementIds[0]) ?? stateRef.current.currentPageIndex
+          : stateRef.current.currentPageIndex;
+      const pageEls = stateRef.current.pages[pageIdx]?.elements ?? [];
+      const ids = selectedElementIds.filter((id) => {
+        const el = pageEls.find((e) => e.id === id);
+        return el && !el.locked && !el.lockPosition;
+      });
+      if (ids.length < 3) return;
+      const sel = pageEls.filter((e) => ids.includes(e.id));
+      const sorted = [...sel].sort((a, b) =>
+        axis === 'horizontal' ? (a.x_pct ?? 0) - (b.x_pct ?? 0) : (a.y_pct ?? 0) - (b.y_pct ?? 0),
+      );
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const firstEdge = axis === 'horizontal' ? first.x_pct ?? 0 : first.y_pct ?? 0;
+      const lastEdge =
+        axis === 'horizontal'
+          ? (last.x_pct ?? 0) + (last.width_pct ?? 0)
+          : (last.y_pct ?? 0) + (last.height_pct ?? 0);
+      const totalSize = sorted.reduce(
+        (sum, el) => sum + (axis === 'horizontal' ? el.width_pct ?? 0 : el.height_pct ?? 0),
+        0,
+      );
+      const gap = (lastEdge - firstEdge - totalSize) / (sorted.length - 1);
+      let cursor = firstEdge;
+      const nextPos = new Map<string, number>();
+      sorted.forEach((el) => {
+        nextPos.set(el.id, cursor);
+        cursor += (axis === 'horizontal' ? el.width_pct ?? 0 : el.height_pct ?? 0) + gap;
+      });
+      const page = stateRef.current.pages[pageIdx];
+      const tmpl = templates.find((t) => t.id === (page?.template_id ?? ''));
+      const L = page?.margins?.left_pct ?? tmpl?.margins?.left_pct ?? 0;
+      const R = page?.margins?.right_pct ?? tmpl?.margins?.right_pct ?? 0;
+      const T = page?.margins?.top_pct ?? tmpl?.margins?.top_pct ?? 0;
+      const B = page?.margins?.bottom_pct ?? tmpl?.margins?.bottom_pct ?? 0;
+      pushHistory();
+      updateElementsAtPageIndex(pageIdx, (prev) =>
+        prev.map((el) => {
+          const pos = nextPos.get(el.id);
+          if (pos == null) return el;
+          const w = el.width_pct ?? 80;
+          const h = el.height_pct ?? 8;
+          if (axis === 'horizontal') {
+            return { ...el, x_pct: Math.max(L, Math.min(100 - R - w, pos)) };
+          }
+          return { ...el, y_pct: Math.max(T, Math.min(100 - B - h, pos)) };
+        }),
+      );
+    },
+    [selectedElementIds, findPageIndexForElement, templates, pushHistory, updateElementsAtPageIndex],
+  );
+
+  const fitCanvasZoom = useCallback(
+    (mode: 'width' | 'page') => {
+      const root = canvasScrollRef.current;
+      if (!root) return;
+      const pad = 24;
+      const availW = Math.max(120, root.clientWidth - pad);
+      const availH = Math.max(120, root.clientHeight - pad);
+      const A4_ASPECT = 210 / 297;
+      const baseW = Math.min(1200, Math.max(280, availW));
+      const zWidth = availW / baseW;
+      const zPage = Math.min(zWidth, (availH * A4_ASPECT) / baseW);
+      const next = Math.max(0.25, Math.min(2.5, mode === 'width' ? zWidth : zPage));
+      handleZoomChange(Math.round(next * 100) / 100);
+    },
+    [handleZoomChange],
+  );
+
+  const handleDuplicateDocument = useCallback(async () => {
+    if (!id || isTemplate || readOnly) return;
+    try {
+      setDuplicatingDocument(true);
+      await flushSave();
+      const created = await api<UserDocument>('POST', `/document-creator/documents/${id}/duplicate`);
+      toast.success('Document duplicated.');
+      void queryClient.invalidateQueries({ queryKey: ['document-creator-documents'] });
+      if (projectId) {
+        void queryClient.invalidateQueries({ queryKey: ['document-creator-documents', projectId] });
+      }
+      if (subjectUserId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['document-creator-documents', 'subject', subjectUserId],
+        });
+      }
+      const path = window.location.pathname;
+      if (path.startsWith('/documents/create')) {
+        navigate(standaloneDocumentEditorPath(created.id, { rename: true }));
+        return;
+      }
+      const params = new URLSearchParams(window.location.search);
+      params.set('doc', created.id);
+      params.set('rename', '1');
+      navigate({ pathname: path, search: params.toString() });
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to duplicate document.');
+    } finally {
+      setDuplicatingDocument(false);
+    }
+  }, [id, isTemplate, readOnly, flushSave, queryClient, projectId, subjectUserId, navigate]);
 
   useEffect(() => {
     if (readOnly) return;
@@ -2267,21 +2730,25 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
       if (isTyping) return;
       if ((t?.isContentEditable ?? false) && textEditingElementId) return;
 
+      // Prefer in-app copy ("Copied.") over stale Windows clipboard images.
+      // OS image paste still works when nothing was copied in the document.
+      if (pasteShortcutRef.current) {
+        pasteShortcutRef.current = false;
+        const raw = readDocumentCreatorClipboard(clipboardRef.current);
+        const buf = isTemplate ? raw : raw.filter((el) => el.type !== 'block');
+        if (buf.length > 0) {
+          e.preventDefault();
+          pasteInternalElements();
+          return;
+        }
+      }
+
       const images = imageFilesFromClipboardData(e.clipboardData);
       if (images.length) {
         e.preventDefault();
         pasteShortcutRef.current = false;
         void insertImagesFromFiles(images);
-        return;
       }
-
-      if (!pasteShortcutRef.current) return;
-      pasteShortcutRef.current = false;
-      const raw = readDocumentCreatorClipboard(clipboardRef.current);
-      const buf = isTemplate ? raw : raw.filter((el) => el.type !== 'block');
-      if (buf.length === 0) return;
-      e.preventDefault();
-      pasteInternalElements();
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
@@ -2446,14 +2913,14 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
         type="button"
         ref={bgBackgroundTriggerRef}
         onClick={() => setBgPickerOpen((v) => !v)}
-        className={`inline-flex items-center gap-2 rounded-xl border border-slate-300/90 bg-white px-2.5 py-2 text-sm font-semibold text-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.08)] transition-[border-color,box-shadow,background-color] duration-200 ease-out hover:border-slate-400 hover:bg-slate-50 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red/35`}
+        className="inline-flex h-8 w-full items-center gap-2 rounded-lg border border-slate-300/90 bg-white px-2.5 text-xs font-semibold text-slate-800 shadow-sm transition-[border-color,box-shadow,background-color] duration-200 ease-out hover:border-slate-400 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red/35"
         title="Change page background"
         aria-expanded={bgPickerOpen}
         aria-haspopup="listbox"
       >
-        <ImageIcon className="h-4 w-4 shrink-0 text-slate-600" />
-        <span>Change background</span>
-        <span className="text-xs leading-none text-slate-400" aria-hidden>
+        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-slate-600" />
+        <span className="min-w-0 flex-1 truncate text-left">Change background</span>
+        <span className="text-[10px] leading-none text-slate-400" aria-hidden>
           ▾
         </span>
       </button>
@@ -2505,27 +2972,29 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
           getOverlayRoot()
         )}
       {isTemplate && currentPage && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-300/85 bg-white px-2.5 py-1.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-          <span className={`${editorGroupLabelClass} whitespace-nowrap text-[10px]`}>Margins %</span>
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+          <span className={`${editorGroupLabelClass} w-full whitespace-nowrap text-[10px]`}>Margins %</span>
           {(['left_pct', 'right_pct', 'top_pct', 'bottom_pct'] as const).map((key) => (
-            <input
-              key={key}
-              type="number"
-              min={0}
-              max={50}
-              value={currentPage.margins?.[key] ?? 0}
-              onChange={(e) =>
-                setCurrentPageMargins({
-                  left_pct: currentPage.margins?.left_pct ?? 0,
-                  right_pct: currentPage.margins?.right_pct ?? 0,
-                  top_pct: currentPage.margins?.top_pct ?? 0,
-                  bottom_pct: currentPage.margins?.bottom_pct ?? 0,
-                  [key]: Number(e.target.value),
-                })
-              }
-              className="h-8 w-11 rounded-lg border border-slate-200 bg-white px-1.5 text-center text-xs font-semibold text-slate-800 shadow-sm focus:border-brand-red/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red/25"
-              title={key.replace('_pct', '')}
-            />
+            <label key={key} className="flex items-center gap-1 text-[10px] font-semibold uppercase text-slate-500">
+              <span className="w-3.5">{key.replace('_pct', '')[0]}</span>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={currentPage.margins?.[key] ?? 0}
+                onChange={(e) =>
+                  setCurrentPageMargins({
+                    left_pct: currentPage.margins?.left_pct ?? 0,
+                    right_pct: currentPage.margins?.right_pct ?? 0,
+                    top_pct: currentPage.margins?.top_pct ?? 0,
+                    bottom_pct: currentPage.margins?.bottom_pct ?? 0,
+                    [key]: Number(e.target.value),
+                  })
+                }
+                className="h-7 w-11 rounded-md border border-slate-200 bg-white px-1 text-center text-xs font-semibold text-slate-800 shadow-sm focus:border-brand-red/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-red/25"
+                title={key.replace('_pct', '')}
+              />
+            </label>
           ))}
         </div>
       )}
@@ -2572,9 +3041,20 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
         textEditingElementId={textEditingElementId}
         projectId={projectId}
         subjectUserId={subjectUserId}
+        textEditExitMode={textEditExitMode}
+        onTextEditExitModeChange={setTextEditExitMode}
+        snapToGuides={snapToGuides}
+        onSnapToGuidesChange={setSnapToGuides}
+        showDragGuides={showDragGuides}
+        onShowDragGuidesChange={setShowDragGuides}
+        onDefaultZoomChange={handleZoomChange}
         showExportPdf={!isTemplate}
         onExportPdf={handleExportPdf}
         isExportingPdf={isExportingPdf}
+        onSave={!isTemplate && !readOnly ? () => flushSave() : undefined}
+        onDuplicateDocument={!isTemplate && !readOnly ? handleDuplicateDocument : undefined}
+        duplicatingDocument={duplicatingDocument}
+        onDocumentInfo={!isTemplate ? () => setDocumentInfoOpen(true) : undefined}
         showSendForSignature={enableSendForSignature && !readOnly}
         onSendForSignature={() => {
           finishTextEditing();
@@ -2586,6 +3066,92 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
         onRedo={redo}
         canUndo={undoRef.current.length > 0}
         canRedo={redoRef.current.length > 0}
+        onCutSelection={readOnly ? undefined : cutSelection}
+        onCopySelection={
+          readOnly
+            ? undefined
+            : () => {
+                copySelection();
+              }
+        }
+        onPasteClipboard={
+          readOnly
+            ? undefined
+            : () => {
+                pasteShortcutRef.current = true;
+                pasteInternalElements();
+              }
+        }
+        onDuplicateSelection={readOnly ? undefined : duplicateSelection}
+        onSelectAll={readOnly ? undefined : selectAllOnPage}
+        onDeselectAll={
+          readOnly
+            ? undefined
+            : () => {
+                if (textEditingElementId) {
+                  notifyBlockedByTextEdit();
+                  return;
+                }
+                setSelectedElementIds([]);
+              }
+        }
+        canCutCopyDuplicate={
+          !readOnly &&
+          selectedElementIds.some((sid) => {
+            const el = selectionPageElements.find((e) => e.id === sid);
+            if (!el) return false;
+            return isTemplate || el.type !== 'block';
+          })
+        }
+        canPaste={
+          !readOnly &&
+          readDocumentCreatorClipboard(clipboardRef.current).some(
+            (el) => isTemplate || el.type !== 'block',
+          )
+        }
+        hasSelection={selectedElementIds.length > 0}
+        selectionCount={selectedElementIds.length}
+        onBringForward={
+          !readOnly && selectedElement
+            ? () => {
+                const idx = selectionPageElements.findIndex((e) => e.id === selectedElement.id);
+                if (idx >= 0) moveForward(idx, selectionPageIndex);
+              }
+            : undefined
+        }
+        onSendBackward={
+          !readOnly && selectedElement
+            ? () => {
+                const idx = selectionPageElements.findIndex((e) => e.id === selectedElement.id);
+                if (idx >= 0) moveBackward(idx, selectionPageIndex);
+              }
+            : undefined
+        }
+        onBringToFront={
+          !readOnly && selectedElement
+            ? () => {
+                const idx = selectionPageElements.findIndex((e) => e.id === selectedElement.id);
+                if (idx >= 0) bringToFront(idx, selectionPageIndex);
+              }
+            : undefined
+        }
+        onSendToBack={
+          !readOnly && selectedElement
+            ? () => {
+                const idx = selectionPageElements.findIndex((e) => e.id === selectedElement.id);
+                if (idx >= 0) sendToBack(idx, selectionPageIndex);
+              }
+            : undefined
+        }
+        canArrangeLayers={!!selectedElement && selectedElement.type !== 'block'}
+        onAlignSelected={readOnly ? undefined : handleAlignSelected}
+        onDistributeSelected={readOnly ? undefined : handleDistributeSelected}
+        onFitWidth={() => fitCanvasZoom('width')}
+        onFitPage={() => fitCanvasZoom('page')}
+        marginsVisible={marginsVisible}
+        onMarginsVisibleChange={setMarginsVisible}
+        blockAreasVisible={blockAreasVisible}
+        onBlockAreasVisibleChange={setBlockAreasVisible}
         readOnly={readOnly}
         showViewOnlyBadge={readOnly && editLockStatus !== 'pending'}
         viewOnlyNotice={
@@ -2655,38 +3221,6 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
               onReplaceImageClick={isTemplate ? undefined : openImagePickerForElement}
               onEditImageClick={isTemplate ? undefined : openImageEditorForElement}
               onAlignSelected={handleAlignSelected}
-              onSendBackward={
-                selectedElement
-                  ? () => {
-                      const idx = selectionPageElements.findIndex((e) => e.id === selectedElement.id);
-                      if (idx >= 0) moveBackward(idx, selectionPageIndex);
-                    }
-                  : undefined
-              }
-              onBringForward={
-                selectedElement
-                  ? () => {
-                      const idx = selectionPageElements.findIndex((e) => e.id === selectedElement.id);
-                      if (idx >= 0) moveForward(idx, selectionPageIndex);
-                    }
-                  : undefined
-              }
-              onSendToBack={
-                selectedElement
-                  ? () => {
-                      const idx = selectionPageElements.findIndex((e) => e.id === selectedElement.id);
-                      if (idx >= 0) sendToBack(idx, selectionPageIndex);
-                    }
-                  : undefined
-              }
-              onBringToFront={
-                selectedElement
-                  ? () => {
-                      const idx = selectionPageElements.findIndex((e) => e.id === selectedElement.id);
-                      if (idx >= 0) bringToFront(idx, selectionPageIndex);
-                    }
-                  : undefined
-              }
             />
           ) : undefined
         }
@@ -2702,7 +3236,7 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
           ) : undefined
         }
         zoom={zoom}
-        onZoomChange={setZoom}
+        onZoomChange={handleZoomChange}
         extraActions={extraActions}
         closeSlotBelow={closeSlotBelow}
       />
@@ -2764,6 +3298,72 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
           onSave={handleRenameSave}
           onCancel={handleRenameCancel}
         />
+      )}
+      {!isTemplate && (
+        <AppModal
+          open={documentInfoOpen}
+          onClose={() => setDocumentInfoOpen(false)}
+          title="Document info"
+          size="sm"
+          footer={
+            <div className={uiCx(uiLayout.actionsRow, 'w-full justify-end')}>
+              <AppButton type="button" size="sm" variant="secondary" onClick={() => setDocumentInfoOpen(false)}>
+                Close
+              </AppButton>
+            </div>
+          }
+        >
+          <dl className="space-y-3 text-sm text-slate-700">
+            <div>
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">ID</dt>
+              <dd className="mt-0.5 break-all font-mono text-xs text-slate-800">{id ?? '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Title</dt>
+              <dd className="mt-0.5">{title.trim() || 'Untitled document'}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Last saved</dt>
+              <dd className="mt-0.5">
+                {doc?.updated_at
+                  ? new Date(doc.updated_at).toLocaleString('en-CA', {
+                      timeZone: 'America/Vancouver',
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })
+                  : '—'}
+                {doc?.updated_at ? (
+                  <span className="ml-1 text-xs text-slate-500">(America/Vancouver)</span>
+                ) : null}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Page templates</dt>
+              <dd className="mt-0.5">
+                {pages.length === 0 ? (
+                  '—'
+                ) : (
+                  <ul className="list-inside list-disc space-y-0.5">
+                    {pages.map((p, i) => {
+                      const tmpl = templates.find((t) => t.id === (p.template_id ?? ''));
+                      return (
+                        <li key={i}>
+                          Page {i + 1}: {tmpl?.name || 'Blank'}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </dd>
+            </div>
+            {doc?.document_type_id ? (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Document type ID</dt>
+                <dd className="mt-0.5 break-all font-mono text-xs text-slate-800">{doc.document_type_id}</dd>
+              </div>
+            ) : null}
+          </dl>
+        </AppModal>
       )}
       {!readOnly && <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleAddImage} />}
       {pdfPreview ? (
@@ -2854,7 +3454,7 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
         {useContinuousPageCanvas ? (
           <div
             ref={canvasScrollRef}
-            className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto scroll-smooth ${editorCanvasScrollAreaClass}`}
+            className={`flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-x-hidden overflow-y-auto scroll-smooth py-1.5 ${editorCanvasScrollAreaClass}`}
           >
             {pages.map((page, pageIndex) => {
               const tmplForPage = templates.find((t) => t.id === (page.template_id ?? ''));
@@ -2867,13 +3467,15 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
                 ...page.margins,
               };
               const elsForPage = page.elements ?? [];
-              const mountInteractivePreview = Math.abs(pageIndex - currentPageIndex) <= 1;
+              // While dragging, keep every page interactive so drops onto next/prev pages work.
+              const mountInteractivePreview =
+                canvasGestureActive || Math.abs(pageIndex - currentPageIndex) <= 1;
               return (
                 <section
                   key={pageIndex}
                   ref={setPageSectionRef(pageIndex)}
                   data-page-index={pageIndex}
-                  className="box-border flex w-full shrink-0 flex-col items-center justify-center py-6"
+                  className="box-border flex w-full shrink-0 flex-col items-center"
                 >
                   {mountInteractivePreview ? (
                   <DocumentPreview
@@ -2883,7 +3485,8 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
                     backgroundUrl={bgForPage}
                     elements={elsForPage}
                     margins={marginsForPage}
-                    blockAreasVisible={true}
+                    blockAreasVisible={blockAreasVisible}
+                    marginsVisible={marginsVisible}
                     lockBlockElements={!isTemplate}
                     showElementOptionsPopover={false}
                     signerRoles={signerRoles}
@@ -2894,8 +3497,19 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
                     editingElementId={textEditingElementId}
                     onEditingElementIdChange={setTextEditingElementId}
                     onElementClick={(elementId, e) => handlePreviewElementClick(pageIndex, elementId, e)}
+                    onPasteAnchorPoint={(point) => {
+                      pasteAnchorRef.current = { ...point, pageIndex, t: Date.now() };
+                    }}
+                    textEditExitMode={textEditExitMode}
+                    snapToGuides={snapToGuides}
+                    showDragGuides={showDragGuides}
                     onCanvasClick={() => {
                       if (textEditingElementId) {
+                        if (textEditExitMode === 'click_outside') {
+                          finishTextEditing();
+                          setSelectedElementIds([]);
+                          return;
+                        }
                         notifyBlockedByTextEdit();
                         return;
                       }
@@ -2907,6 +3521,11 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
                     }
                     onBatchUpdateElements={
                       readOnly ? undefined : (updater) => updateElementsAtPageIndex(pageIndex, updater)
+                    }
+                    onElementsDragEnd={
+                      readOnly
+                        ? undefined
+                        : (info) => handleElementsDragEnd(pageIndex, info)
                     }
                     onGestureChange={readOnly ? undefined : handleCanvasGestureChange}
                     onRemoveElement={readOnly ? undefined : (id) => handleRemoveElementAtPage(pageIndex, id)}
@@ -2925,8 +3544,13 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
                   />
                   ) : (
                     <div
-                      className="pointer-events-none w-full max-w-[910px] rounded-xl border border-slate-200/80 bg-slate-100/80 shadow-sm"
-                      style={{ aspectRatio: '210 / 297' }}
+                      className="pointer-events-none rounded-xl border border-slate-200/80 bg-slate-100/80 shadow-sm"
+                      style={{
+                        aspectRatio: '210 / 297',
+                        width: `${Math.max(0.25, zoom) * 100}%`,
+                        minWidth: 280 * zoom,
+                        maxWidth: 1200 * zoom,
+                      }}
                       aria-hidden
                     />
                   )}
@@ -2940,7 +3564,8 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
             backgroundUrl={backgroundUrl}
             elements={elements}
             margins={effectiveMargins}
-            blockAreasVisible={true}
+            blockAreasVisible={blockAreasVisible}
+            marginsVisible={marginsVisible}
             lockBlockElements={!isTemplate}
             showElementOptionsPopover={false}
             signerRoles={signerRoles}
@@ -2951,8 +3576,23 @@ const DocumentEditor = forwardRef<DocumentEditorHandle, DocumentEditorProps>(fun
             editingElementId={textEditingElementId}
             onEditingElementIdChange={setTextEditingElementId}
             onElementClick={(elementId, e) => handlePreviewElementClick(undefined, elementId, e)}
+            onPasteAnchorPoint={(point) => {
+              pasteAnchorRef.current = {
+                ...point,
+                pageIndex: stateRef.current.currentPageIndex,
+                t: Date.now(),
+              };
+            }}
+            textEditExitMode={textEditExitMode}
+            snapToGuides={snapToGuides}
+            showDragGuides={showDragGuides}
             onCanvasClick={() => {
               if (textEditingElementId) {
+                if (textEditExitMode === 'click_outside') {
+                  finishTextEditing();
+                  setSelectedElementIds([]);
+                  return;
+                }
                 notifyBlockedByTextEdit();
                 return;
               }
