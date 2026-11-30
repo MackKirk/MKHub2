@@ -199,9 +199,25 @@ class PortalMetalsUser(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[Optional[str]] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     session_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class PortalMetalsEmailVerification(Base):
+    """Single-use hashed email verification tokens for MK Metals website accounts."""
+
+    __tablename__ = "portal_metals_email_verifications"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    metals_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("portal_metals_users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
 
 
 class PortalMetalsRefreshToken(Base):
@@ -216,7 +232,7 @@ class PortalMetalsRefreshToken(Base):
 
 
 class PortalMetalsPasswordReset(Base):
-    """Password reset tokens for Metals website accounts only."""
+    """Password reset tokens for Metals website accounts only (SHA-256 hashed)."""
 
     __tablename__ = "portal_metals_password_resets"
 
@@ -224,7 +240,9 @@ class PortalMetalsPasswordReset(Base):
     metals_user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("portal_metals_users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    token: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    # Legacy plaintext column retained nullable for safe schema rollout; new tokens store NULL here.
+    token: Mapped[Optional[str]] = mapped_column(String(128), unique=True, index=True, nullable=True)
+    token_hash: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
@@ -1793,16 +1811,37 @@ class MetalsCatalogCategory(Base):
     slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text())
+    image_file_object_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("file_objects.id", ondelete="SET NULL"), nullable=True
+    )
     sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # active | archived
+    lifecycle_status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     products = relationship("MetalsCatalogProduct", back_populates="category")
 
 
+class MetalsConfigTemplate(Base):
+    """Reusable configuration preset (materials, coatings, gauges, colours, options, services)."""
+
+    __tablename__ = "metals_config_templates"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    code: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text())
+    config_json: Mapped[Optional[dict]] = mapped_column(JSON)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
 class MetalsCatalogProduct(Base):
-    """Public catalog product (no public price — quote-driven)."""
+    """Catalog product (Phase 3A foundation: quote_only, standard_fixed, configurable)."""
 
     __tablename__ = "metals_catalog_products"
 
@@ -1810,22 +1849,355 @@ class MetalsCatalogProduct(Base):
     category_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("metals_catalog_categories.id", ondelete="SET NULL"), index=True
     )
+    sku: Mapped[Optional[str]] = mapped_column(String(80), unique=True, nullable=True, index=True)
     slug: Mapped[str] = mapped_column(String(150), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     short_description: Mapped[Optional[str]] = mapped_column(String(500))
     description: Mapped[Optional[str]] = mapped_column(Text())
-    # specs: { gauges: [], materials: [], colours_note: str, ... }
+    # specs: structured technical specs dict (e.g. { gauges: [], materials: [], ... })
     specs: Mapped[Optional[dict]] = mapped_column(JSON)
     image_url: Mapped[Optional[str]] = mapped_column(String(1024))
     image_file_object_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("file_objects.id", ondelete="SET NULL"), nullable=True
     )
+    # quote_only | standard_fixed | configurable
+    sales_mode: Mapped[str] = mapped_column(String(30), nullable=False, default="quote_only", index=True)
+    # draft | active | archived
+    lifecycle_status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", index=True)
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    # Explicitly separated from lifecycle_status and is_published; always False until Phase 3C pricing exists
+    is_online_purchasable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    default_uom_code: Mapped[Optional[str]] = mapped_column(String(40))
+    min_order_qty: Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    max_order_qty: Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    qty_step: Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    lead_time_note: Mapped[Optional[str]] = mapped_column(String(255))
+    # in_stock | made_to_order | special_order | discontinued
+    availability_status: Mapped[str] = mapped_column(String(30), nullable=False, default="made_to_order")
+    allow_custom_request_notes: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    custom_request_label: Mapped[Optional[str]] = mapped_column(String(255))
+    template_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_config_templates.id", ondelete="SET NULL"), nullable=True
+    )
     sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     category = relationship("MetalsCatalogCategory", back_populates="products")
+
+
+class MetalsProductSlugHistory(Base):
+    """Preserves legacy product slugs for 301/fallback lookup after a published slug changes."""
+
+    __tablename__ = "metals_product_slug_history"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_catalog_products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    slug: Mapped[str] = mapped_column(String(150), unique=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class MetalsProductMedia(Base):
+    """Multi-image gallery, section drawings, technical PDFs, and CAD attachments for a product."""
+
+    __tablename__ = "metals_product_media"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_catalog_products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    file_object_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("file_objects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # photo | section_drawing | technical_pdf | cad_file
+    media_kind: Mapped[str] = mapped_column(String(30), nullable=False, default="photo", index=True)
+    title: Mapped[Optional[str]] = mapped_column(String(255))
+    alt_text: Mapped[Optional[str]] = mapped_column(String(500))
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class MetalsMaterial(Base):
+    __tablename__ = "metals_materials"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    code: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text())
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class MetalsGauge(Base):
+    __tablename__ = "metals_gauges"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    code: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    thickness_in: Mapped[Optional[float]] = mapped_column(Numeric(10, 5))
+    thickness_mm: Mapped[Optional[float]] = mapped_column(Numeric(10, 4))
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class MetalsMaterialGauge(Base):
+    """Explicitly configured compatibility between a Material and a Gauge."""
+
+    __tablename__ = "metals_material_gauges"
+    __table_args__ = (UniqueConstraint("material_id", "gauge_id", name="uq_metals_material_gauges_pair"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    material_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_materials.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    gauge_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_gauges.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class MetalsCoating(Base):
+    __tablename__ = "metals_coatings"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    code: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    supplier: Mapped[Optional[str]] = mapped_column(String(120))
+    finish_type: Mapped[Optional[str]] = mapped_column(String(120))
+    description: Mapped[Optional[str]] = mapped_column(Text())
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class MetalsMaterialCoating(Base):
+    """Explicitly configured compatibility between a Material and a Coating."""
+
+    __tablename__ = "metals_material_coatings"
+    __table_args__ = (UniqueConstraint("material_id", "coating_id", name="uq_metals_material_coatings_pair"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    material_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_materials.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    coating_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_coatings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class MetalsColour(Base):
+    """Shared colour library (e.g. Cascadia Metals 2026 official swatches)."""
+
+    __tablename__ = "metals_colours"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    import_key: Mapped[str] = mapped_column(String(180), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    supplier: Mapped[Optional[str]] = mapped_column(String(120), index=True)
+    collection: Mapped[Optional[str]] = mapped_column(String(160), index=True)
+    manufacturer_code: Mapped[Optional[str]] = mapped_column(String(80))
+    material_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_materials.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    coating_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_coatings.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    hex_code: Mapped[Optional[str]] = mapped_column(String(16))
+    swatch_file_object_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("file_objects.id", ondelete="SET NULL"), nullable=True
+    )
+    swatch_image_url: Mapped[Optional[str]] = mapped_column(String(1024))
+    finish_note: Mapped[Optional[str]] = mapped_column(String(255))
+    sri_value: Mapped[Optional[str]] = mapped_column(String(40))
+    needs_swatch_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    source_reference: Mapped[Optional[str]] = mapped_column(String(255))
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class MetalsUom(Base):
+    __tablename__ = "metals_uoms"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    code: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    symbol: Mapped[Optional[str]] = mapped_column(String(30))
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class MetalsOptionalService(Base):
+    __tablename__ = "metals_optional_services"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    code: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text())
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class MetalsProductMaterial(Base):
+    __tablename__ = "metals_product_materials"
+    __table_args__ = (UniqueConstraint("product_id", "material_id", name="uq_metals_product_materials_pair"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_catalog_products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    material_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_materials.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class MetalsProductGauge(Base):
+    __tablename__ = "metals_product_gauges"
+    __table_args__ = (
+        UniqueConstraint("product_id", "material_id", "gauge_id", name="uq_metals_product_gauges_triple"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_catalog_products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    material_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_materials.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    gauge_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_gauges.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class MetalsProductCoating(Base):
+    __tablename__ = "metals_product_coatings"
+    __table_args__ = (
+        UniqueConstraint("product_id", "material_id", "coating_id", name="uq_metals_product_coatings_triple"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_catalog_products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    material_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_materials.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    coating_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_coatings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class MetalsProductColour(Base):
+    __tablename__ = "metals_product_colours"
+    __table_args__ = (UniqueConstraint("product_id", "colour_id", name="uq_metals_product_colours_pair"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_catalog_products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    colour_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_colours.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class MetalsProductOptionDefinition(Base):
+    """Per-product configurable option definition (variable range, preset values, fixed value, library, service)."""
+
+    __tablename__ = "metals_product_option_definitions"
+    __table_args__ = (UniqueConstraint("product_id", "code", name="uq_metals_product_option_code"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_catalog_products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code: Mapped[str] = mapped_column(String(80), nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    # variable_range | preset_values | fixed_value | library_selection | optional_service
+    option_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    # number | text | boolean | library_ref
+    data_type: Mapped[str] = mapped_column(String(30), nullable=False, default="number")
+    unit_code: Mapped[Optional[str]] = mapped_column(String(40))
+    is_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    min_value: Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    max_value: Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    step_value: Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    default_value_text: Mapped[Optional[str]] = mapped_column(String(255))
+    fixed_value_text: Mapped[Optional[str]] = mapped_column(String(255))
+    # material | gauge | coating | colour | optional_service
+    library_type: Mapped[Optional[str]] = mapped_column(String(40))
+    help_text: Mapped[Optional[str]] = mapped_column(String(500))
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class MetalsProductOptionValue(Base):
+    """Allowed preset values for a preset_values option definition."""
+
+    __tablename__ = "metals_product_option_values"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    option_definition_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("metals_product_option_definitions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    value_text: Mapped[str] = mapped_column(String(160), nullable=False)
+    numeric_value: Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    label: Mapped[Optional[str]] = mapped_column(String(255))
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class MetalsProductOptionalService(Base):
+    __tablename__ = "metals_product_optional_services"
+    __table_args__ = (UniqueConstraint("product_id", "service_id", name="uq_metals_product_services_pair"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_catalog_products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    service_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("metals_optional_services.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sort_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class MetalsWebsiteSubmission(Base):
@@ -1925,6 +2297,67 @@ class MetalsWebsiteSubmissionFile(Base):
 
     submission = relationship("MetalsWebsiteSubmission", back_populates="files")
     file_object = relationship("FileObject", foreign_keys=[file_object_id])
+
+
+class MetalsSubmissionCounter(Base):
+    """Atomic per-prefix, per-year sequence counter for MKE/MKO submission codes."""
+
+    __tablename__ = "metals_submission_counters"
+
+    prefix: Mapped[str] = mapped_column(String(10), primary_key=True)
+    year: Mapped[int] = mapped_column(Integer, primary_key=True)
+    last_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class MetalsRateLimitEvent(Base):
+    """Durable rate-limit hit log for MK Metals public and customer auth endpoints."""
+
+    __tablename__ = "metals_rate_limit_events"
+    __table_args__ = (Index("idx_metals_rate_limit_bucket_created", "bucket_key", "created_at"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    bucket_key: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+
+class MetalsNotificationOutbox(Base):
+    """Commit-first transactional outbox for MK Metals email notifications with durable retry/recovery."""
+
+    __tablename__ = "metals_notification_outbox"
+    __table_args__ = (
+        Index("idx_metals_outbox_due", "status", "next_attempt_at"),
+        Index("idx_metals_outbox_locked", "status", "locked_at"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    submission_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("metals_website_submissions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    # estimate_confirmation | order_confirmation | staff_new_submission | status_change
+    notification_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False, unique=True, index=True)
+    # customer | staff
+    recipient_scope: Mapped[str] = mapped_column(String(20), nullable=False, default="customer")
+    recipient_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # pending | processing | sent | failed | skipped
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, nullable=False, index=True
+    )
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
 
 
 class DocumentTemplate(Base):
@@ -2142,7 +2575,7 @@ class Quote(Base):
     name: Mapped[Optional[str]] = mapped_column(String(255))
     estimator_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
     project_division_ids: Mapped[Optional[list]] = mapped_column(JSON)  # Array of division IDs
-    order_number: Mapped[Optional[str]] = mapped_column(String(20))
+    order_number: Mapped[Optional[str]] = mapped_column(String(50))
     title: Mapped[Optional[str]] = mapped_column(String(255))
     data: Mapped[Optional[dict]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)

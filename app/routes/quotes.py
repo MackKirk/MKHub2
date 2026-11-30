@@ -724,14 +724,15 @@ def next_code(client_id: str, db: Session = Depends(get_db)):
     seq = db.query(func.count(Quote.id)).filter(Quote.deleted_at.is_(None)).scalar() or 0
     seq += 1
 
-    # Format: MKS-<seq>/<client_code>-<year> (different prefix from projects)
-    # Example: MKS-00001/00001-2025
-    code = f"MKS-{seq:05d}/{client_code}-{year}"
+    # Format: MKS-<seq>/<client_code>-<year> (capped safely to VARCHAR(50))
+    from ..services.metals_website import format_quote_code
+
+    code = format_quote_code(seq, client_code, year)
 
     # Ensure uniqueness among non-deleted quotes
     while db.query(Quote).filter(Quote.code == code, Quote.deleted_at.is_(None)).first():
         seq += 1
-        code = f"MKS-{seq:05d}/{client_code}-{year}"
+        code = format_quote_code(seq, client_code, year)
 
     return {"order_number": code}
 
@@ -772,14 +773,15 @@ def save_quote(
         seq = db.query(func.count(Quote.id)).filter(Quote.deleted_at.is_(None)).scalar() or 0
         seq += 1
 
-        # Format: MKS-<seq>/<client_code>-<year> (different prefix from projects)
-        # Example: MKS-00001/00001-2025
-        code = f"MKS-{seq:05d}/{client_code}-{year}"
+        # Format: MKS-<seq>/<client_code>-<year> (capped safely to VARCHAR(50))
+        from ..services.metals_website import format_quote_code
+
+        code = format_quote_code(seq, client_code, year)
 
         # Ensure uniqueness among non-deleted quotes
         while db.query(Quote).filter(Quote.code == code, Quote.deleted_at.is_(None)).first():
             seq += 1
-            code = f"MKS-{seq:05d}/{client_code}-{year}"
+            code = format_quote_code(seq, client_code, year)
 
         payload['code'] = code
         if not payload.get('order_number'):

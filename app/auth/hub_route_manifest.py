@@ -70,7 +70,7 @@ PUBLIC_PATH_PATTERNS: Tuple[re.Pattern, ...] = (
     re.compile(r"^/portal/hub/auth/invite/[^/]+/?$"),
     re.compile(r"^/portal/hub/auth/logout/?$"),
     re.compile(
-        r"^/portal/metals/auth/(register|login|refresh|logout|forgot-password|reset-password)/?$"
+        r"^/portal/metals/auth/(register|login|refresh|logout|forgot-password|reset-password|verify-email|resend-verification)/?$"
     ),
     re.compile(r"^/public/metals(/.*)?$"),
 )

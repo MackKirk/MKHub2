@@ -442,7 +442,11 @@ function PermissionTemplatesSection({ canEdit = true }: { canEdit?: boolean }) {
     if (productCat || quotationsCat) {
       const metalsPerms = [
         ...((productCat?.permissions || []).filter(
-          (p) => p.key === 'product:metals:access' || p.key.startsWith('metals:customers:'),
+          (p) =>
+            p.key === 'product:metals:access' ||
+            p.key.startsWith('metals:customers:') ||
+            p.key.startsWith('metals:website:') ||
+            p.key.startsWith('metals:catalog:'),
         )),
         ...((quotationsCat?.permissions || []).filter(
           (p) => p.key === 'sales:quotations:read' || p.key === 'sales:quotations:write',

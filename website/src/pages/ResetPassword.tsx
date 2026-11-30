@@ -47,7 +47,7 @@ export default function ResetPassword() {
 
   if (!token) {
     return (
-      <div className="mx-auto max-w-md px-4 py-16">
+      <div className="mx-auto w-full max-w-md px-4 py-16 sm:px-6 md:px-8">
         <h1 className="font-display text-4xl font-extrabold tracking-tight">Reset password</h1>
         <p className="mt-4 text-sm text-red-600">
           Missing reset token. Request a new link from the forgot password page.
@@ -60,7 +60,7 @@ export default function ResetPassword() {
   }
 
   return (
-    <div className="mx-auto max-w-md px-4 py-16">
+    <div className="mx-auto w-full max-w-md px-4 py-16 sm:px-6 md:px-8">
       <h1 className="font-display text-4xl font-extrabold tracking-tight">Choose a new password</h1>
       <p className="mt-2 text-sm text-metals-steel/70">Enter a new password for your Metals account.</p>
       <form onSubmit={onSubmit} className="mt-8 space-y-4">

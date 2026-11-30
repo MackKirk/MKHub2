@@ -1,0 +1,766 @@
+{
+  "generated_at": "2026-11-23T18:43:11.211426+00:00",
+  "source": "MK Metals Customer List.xlsx",
+  "counts": {
+    "create": 31,
+    "update": 12
+  },
+  "entries": [
+    {
+      "excel_name": "1463665 BC Ltd",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "1463665 BC Ltd",
+        "contact": "Chris Haight",
+        "street1": "6971-196 St",
+        "street2": null,
+        "city": "Surrey",
+        "province": "BC",
+        "postal_code": "V4N 5Z1",
+        "phone": "(604) 250-2293"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "1st Call Sheet Metal",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "1st Call Sheet Metal",
+        "contact": "Matt",
+        "street1": "2716 - 273A Street",
+        "street2": null,
+        "city": "Aldergrove",
+        "province": "BC",
+        "postal_code": "V4W 3K3",
+        "phone": "(604) 719-6524"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "AlumaCLAD Architectural",
+      "action": "update",
+      "metals_client_id": "f7ce9d1b-5f75-423f-9f43-c13d493b901d",
+      "metals_code": "00385",
+      "metals_name": "AlumaClad Architectural Inc",
+      "candidates": [],
+      "excel": {
+        "name": "AlumaCLAD Architectural",
+        "contact": "Chris / Matt",
+        "street1": "1638 Langan Ave",
+        "street2": null,
+        "city": "Port Coquitlam",
+        "province": "BC",
+        "postal_code": "V3C 1K5",
+        "phone": "(604) 250-2293"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Andy's Sheet Metal",
+      "action": "update",
+      "metals_client_id": "378a70dc-1709-48e2-9fce-a759dbb88f3c",
+      "metals_code": "00347",
+      "metals_name": "Andy's Sheet Metal",
+      "candidates": [],
+      "excel": {
+        "name": "Andy's Sheet Metal",
+        "contact": null,
+        "street1": "3366 Hope Dr",
+        "street2": null,
+        "city": "Spallumcheen",
+        "province": "BC",
+        "postal_code": "V4Y 0S7",
+        "phone": null
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Architectural Metal Works",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Architectural Metal Works",
+        "contact": "Steve Ried",
+        "street1": "34539 Kent Ave",
+        "street2": null,
+        "city": "Abbotsford",
+        "province": "BC",
+        "postal_code": "V2S 2W7",
+        "phone": "(778) 707-7114"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Blueline Sheet Metal Manuacturing LTD.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Blueline Sheet Metal Manuacturing LTD.",
+        "contact": "Raj",
+        "street1": "101- 13119 84th Ave",
+        "street2": null,
+        "city": "Surrey",
+        "province": "BC",
+        "postal_code": "V3W 1B3",
+        "phone": "(778) 322-0780"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Can West Mechanical",
+      "action": "update",
+      "metals_client_id": "0e568d10-3477-4b58-a7f4-b364c614d9b6",
+      "metals_code": "00130",
+      "metals_name": "Can West Mechanical",
+      "candidates": [],
+      "excel": {
+        "name": "Can West Mechanical",
+        "contact": "Todd Mayer",
+        "street1": null,
+        "street2": null,
+        "city": null,
+        "province": null,
+        "postal_code": null,
+        "phone": null
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Canadian Dewatering LP",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Canadian Dewatering LP",
+        "contact": null,
+        "street1": "8350-1st St NW",
+        "street2": null,
+        "city": "Edmonton",
+        "province": "AB",
+        "postal_code": "T6P 1X2",
+        "phone": "1-780-400-2260"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Crown Roofing & Drainage Architectural Sheet Metal",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Crown Roofing & Drainage Architectural Sheet Metal",
+        "contact": "Shane Murphy",
+        "street1": "120-1075 Millcarch St",
+        "street2": null,
+        "city": "Richmond",
+        "province": "BC",
+        "postal_code": "V6V 2H4",
+        "phone": "(604) 327-8029"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Dedric Watson",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Dedric Watson",
+        "contact": null,
+        "street1": null,
+        "street2": null,
+        "city": null,
+        "province": null,
+        "postal_code": null,
+        "phone": "(604) 626-3699"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Eagle Sheet Metal LTD.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Eagle Sheet Metal LTD.",
+        "contact": "Tyler",
+        "street1": "#104 - 408 East Kent Ave South",
+        "street2": null,
+        "city": "Vancouver",
+        "province": "BC",
+        "postal_code": "V5X 2X7",
+        "phone": "(604) 323-2460"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Farlinger & Associates Ltd.",
+      "action": "update",
+      "metals_client_id": "32862f29-6a2a-4aff-aa27-affe9749063c",
+      "metals_code": "00194",
+      "metals_name": "Farlinger & Associates Ltd",
+      "candidates": [],
+      "excel": {
+        "name": "Farlinger & Associates Ltd.",
+        "contact": "Mike Farlinger",
+        "street1": "4335-33 St NW",
+        "street2": null,
+        "city": "Edmonton",
+        "province": "AB",
+        "postal_code": "T6T 1B8",
+        "phone": "(780) 991-6173"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Farrow Built",
+      "action": "update",
+      "metals_client_id": "636c759f-9936-42f0-bc20-b3b153254c12",
+      "metals_code": "00149",
+      "metals_name": "Farrow Built",
+      "candidates": [],
+      "excel": {
+        "name": "Farrow Built",
+        "contact": "Tessa Cahoon",
+        "street1": "702 - Mill Ave",
+        "street2": null,
+        "city": "Enderby",
+        "province": "BC",
+        "postal_code": "V0E 1V0",
+        "phone": "(778) 874-5621"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Flynn Canada Ltd.",
+      "action": "update",
+      "metals_client_id": "e6061448-f313-4076-85be-c8f86de0094e",
+      "metals_code": "00203",
+      "metals_name": "Flynn Surrey",
+      "candidates": [],
+      "excel": {
+        "name": "Flynn Canada Ltd.",
+        "contact": null,
+        "street1": "19175-22nd Ave",
+        "street2": null,
+        "city": "Surrey",
+        "province": "BC",
+        "postal_code": "V3Z 3S6",
+        "phone": null
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Frank and Sons Electrical Ltd",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Frank and Sons Electrical Ltd",
+        "contact": null,
+        "street1": "1634 W 75th Ave",
+        "street2": null,
+        "city": "Vancouver",
+        "province": "BC",
+        "postal_code": "V6P 5G2",
+        "phone": "(604) 428-6760"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "GFL Environmental Inc.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "GFL Environmental Inc.",
+        "contact": null,
+        "street1": "70 Golden Dr",
+        "street2": null,
+        "city": "Coquitlam",
+        "province": "BC",
+        "postal_code": "V3K6BZ",
+        "phone": "(604) 529-4030"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Graham Maintenance Services LP",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Graham Maintenance Services LP",
+        "contact": null,
+        "street1": "10840-27 St SE",
+        "street2": null,
+        "city": "Calgary",
+        "province": "AB",
+        "postal_code": "T2Z 3R6",
+        "phone": "(403) 570-5000"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Henry Foundation Drilling Inc.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Henry Foundation Drilling Inc.",
+        "contact": "David Jumawan",
+        "street1": "23717-72nd Ave",
+        "street2": null,
+        "city": "Langley",
+        "province": "BC",
+        "postal_code": "V1M 3K9",
+        "phone": "(604) 888-0306"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Jennifer Deon",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Jennifer Deon",
+        "contact": "Jennifer",
+        "street1": "13143 Sabo Street",
+        "street2": null,
+        "city": "Misson",
+        "province": "BC",
+        "postal_code": "V4S 1L6",
+        "phone": "(778) 989-0336"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Jetstreams Boats Inc",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Jetstreams Boats Inc",
+        "contact": "Chris",
+        "street1": "19974-12 Ave",
+        "street2": null,
+        "city": "Langley",
+        "province": "BC",
+        "postal_code": "V2Z 1W3",
+        "phone": "(778) 808-4237"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Just Clad",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Just Clad",
+        "contact": "Justin",
+        "street1": "30816 Huntington",
+        "street2": null,
+        "city": "Abottsford",
+        "province": "BC",
+        "postal_code": "V2T 6B7",
+        "phone": "(778) 347-2523"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "King Tide Electric",
+      "action": "update",
+      "metals_client_id": "32354872-54bf-42be-a9b6-79f147958792",
+      "metals_code": "00150",
+      "metals_name": "King Tide Electric",
+      "candidates": [],
+      "excel": {
+        "name": "King Tide Electric",
+        "contact": "Jon",
+        "street1": "2245 Eardley Road",
+        "street2": null,
+        "city": "Campbell River",
+        "province": "BC",
+        "postal_code": "V9W 1L8",
+        "phone": "(250) 203-8906"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Kingsleycat Ventures Ltd.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Kingsleycat Ventures Ltd.",
+        "contact": "dba Kingsley Power",
+        "street1": "1390 Dolly Varden Way",
+        "street2": null,
+        "city": "Qualicum Beach",
+        "province": "BC",
+        "postal_code": "V9K 2V1",
+        "phone": "(250) 228-0863"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Labinoti Construction LTD.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Labinoti Construction LTD.",
+        "contact": "Armend",
+        "street1": "3980 Norwood Ave",
+        "street2": null,
+        "city": "North Vancouver",
+        "province": "BC",
+        "postal_code": "V7N 3R3",
+        "phone": "(778) 999-5565"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Laing Roofing",
+      "action": "update",
+      "metals_client_id": "7484d998-ddce-4eaa-877b-e63cf198ef49",
+      "metals_code": "00195",
+      "metals_name": "Laing Roofing",
+      "candidates": [],
+      "excel": {
+        "name": "Laing Roofing",
+        "contact": null,
+        "street1": "1-3485 Velocity Ave",
+        "street2": null,
+        "city": "Kelowna",
+        "province": "BC",
+        "postal_code": "V1V 3C2",
+        "phone": "(250) 765-3866"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Lane One Homes LTD.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Lane One Homes LTD.",
+        "contact": "Grace",
+        "street1": "Unit #1 - 19469 - 92nd Ave",
+        "street2": null,
+        "city": "Surrey",
+        "province": "BC",
+        "postal_code": "V4N 4G6",
+        "phone": "(604) 474-1433"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "M. Roto Flashing Ltd.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "M. Roto Flashing Ltd.",
+        "contact": "Matthew Rohatensky",
+        "street1": null,
+        "street2": null,
+        "city": null,
+        "province": null,
+        "postal_code": null,
+        "phone": "(236) 518-4000"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Metaltropolis Supplies LTD.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Metaltropolis Supplies LTD.",
+        "contact": null,
+        "street1": "#505 - 20170 Stewart Crescent",
+        "street2": null,
+        "city": "Maple Ridge",
+        "province": "BC",
+        "postal_code": "V2X 0T4",
+        "phone": "(604) 460-0602"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Millbrook Roofing & Sheet Metal Inc.",
+      "action": "update",
+      "metals_client_id": "9885786f-7382-4758-9e29-ac09ed4957e7",
+      "metals_code": "00044",
+      "metals_name": "Millbrook Roofing & Sheet Metal Inc",
+      "candidates": [],
+      "excel": {
+        "name": "Millbrook Roofing & Sheet Metal Inc.",
+        "contact": "Phil",
+        "street1": "1130 Thomas Hayes Rd",
+        "street2": null,
+        "city": "Spallumcheen",
+        "province": "BC",
+        "postal_code": "V4Y 0N7",
+        "phone": "(250) 550-0270"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Netzero Solar INC.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Netzero Solar INC.",
+        "contact": "Jason Williams",
+        "street1": "1040 Jasmine Ave",
+        "street2": null,
+        "city": "Victoria",
+        "province": "BC",
+        "postal_code": "V8Z 2P4",
+        "phone": "(250) 888-0060"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "RDC Fine Homes",
+      "action": "update",
+      "metals_client_id": "704940d3-dca4-4d3a-b0a9-9c912a67592d",
+      "metals_code": "00371",
+      "metals_name": "RDC Fine Homes",
+      "candidates": [],
+      "excel": {
+        "name": "RDC Fine Homes",
+        "contact": "Rob Sage",
+        "street1": "203 - 1390 Alpha Lake Road",
+        "street2": null,
+        "city": "Whistler",
+        "province": "BC",
+        "postal_code": "V8E 0H9",
+        "phone": "(778) 266-0735"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Ready Solar",
+      "action": "update",
+      "metals_client_id": "b05eb4c0-fad4-48ce-8d5f-0249988ec62e",
+      "metals_code": "00045",
+      "metals_name": "Ready Solar",
+      "candidates": [],
+      "excel": {
+        "name": "Ready Solar",
+        "contact": "Sukhpaul Parmar",
+        "street1": "7625 Sapperton Ave",
+        "street2": null,
+        "city": "Burnaby",
+        "province": "BC",
+        "postal_code": "V3N 4C9",
+        "phone": "(604) 262-6919"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Robinson Roofing & Sheet Metal INC.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Robinson Roofing & Sheet Metal INC.",
+        "contact": "Abin George",
+        "street1": "100 - 1485 Coast Meridian Way",
+        "street2": null,
+        "city": "Port Coquitlam",
+        "province": "British Columbia",
+        "postal_code": "V3C 6L4",
+        "phone": "(604) 500-7663"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Shoemaker Drywall",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Shoemaker Drywall",
+        "contact": "Sylvan Cheung",
+        "street1": "7012 - 8th Street NE",
+        "street2": null,
+        "city": "Calgary",
+        "province": "AB",
+        "postal_code": "T2E 8L8",
+        "phone": "(403) 291-1013"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Solomon Construction Group Ltd.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Solomon Construction Group Ltd.",
+        "contact": "Rod McCafferty",
+        "street1": "2360 Portland Street SE",
+        "street2": null,
+        "city": "Calgary",
+        "province": "AB",
+        "postal_code": "T2G 4M6",
+        "phone": "(403) 998-9964"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Southridge",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Southridge",
+        "contact": "Sean Bremner",
+        "street1": "2656 160th Street",
+        "street2": null,
+        "city": "Surrey",
+        "province": "British Columbia",
+        "postal_code": "V3Z 0B7",
+        "phone": "(604) 542-2332"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Stave River Contracting LTD.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Stave River Contracting LTD.",
+        "contact": "Carl",
+        "street1": null,
+        "street2": null,
+        "city": null,
+        "province": null,
+        "postal_code": null,
+        "phone": "(778) 228-9447"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Terra Roofing Ltd.",
+      "action": "update",
+      "metals_client_id": "e866ba5c-9775-49cf-bf6c-cc12cb437ab5",
+      "metals_code": "00040",
+      "metals_name": "Terra Roofing",
+      "candidates": [],
+      "excel": {
+        "name": "Terra Roofing Ltd.",
+        "contact": "David",
+        "street1": "3536 Newell Ave",
+        "street2": null,
+        "city": "Thornhill",
+        "province": "BC",
+        "postal_code": "V8G 5A6",
+        "phone": "(778) 200-6050"
+      },
+      "note": "exact normalized name match; fill blanks only"
+    },
+    {
+      "excel_name": "Va Pro Exteriors",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Va Pro Exteriors",
+        "contact": "Ali",
+        "street1": "7088 Salisbury Ave",
+        "street2": null,
+        "city": "Burnaby",
+        "province": "BC",
+        "postal_code": "V5E 0A6",
+        "phone": "(604) 773-7453"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Vision Exteriors Contracting Inc.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Vision Exteriors Contracting Inc.",
+        "contact": "Joe Craney",
+        "street1": "27102-106 Ave",
+        "street2": null,
+        "city": "Maple Ridge",
+        "province": "BC",
+        "postal_code": "V2W 1Y6",
+        "phone": "(604) 790-3543"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "Wedge Roofing Ltd.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "Wedge Roofing Ltd.",
+        "contact": "James Woodruff",
+        "street1": "PO Box 710",
+        "street2": null,
+        "city": "Pemberton",
+        "province": "BC",
+        "postal_code": "V0N 2L0",
+        "phone": "(604) 938-4454"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "West Coast Building Restoration INC.",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "West Coast Building Restoration INC.",
+        "contact": null,
+        "street1": "20120 Stewart Crescent",
+        "street2": null,
+        "city": "Maple Ridge",
+        "province": "BC",
+        "postal_code": "V2X 0T4",
+        "phone": "(604) 460-9086"
+      },
+      "note": "no match"
+    },
+    {
+      "excel_name": "West End Custom",
+      "action": "create",
+      "metals_client_id": null,
+      "candidates": [],
+      "excel": {
+        "name": "West End Custom",
+        "contact": "Alan Downie",
+        "street1": "32251 Buffalo Dr",
+        "street2": null,
+        "city": "Mission",
+        "province": "BC",
+        "postal_code": "V2V 4P5",
+        "phone": "(604) 773-5942"
+      },
+      "note": "no match"
+    }
+  ],
+  "xlsx_path": "C:\\Users\\fernando\\Downloads\\MK Metals Customer List.xlsx"
+}

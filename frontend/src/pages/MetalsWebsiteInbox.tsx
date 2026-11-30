@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { Globe } from 'lucide-react';
-import { api } from '@/lib/api';
+import { Download, Globe } from 'lucide-react';
+import { api, getToken } from '@/lib/api';
 import { formatDateTimeVancouver } from '@/lib/dateUtils';
 import {
   AppBadge,
@@ -198,6 +198,41 @@ function DetailPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [internalNotes, setInternalNotes] = useState<string | null>(null);
+  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
+
+  async function handleDownloadFile(fileObjectId: string, filename?: string | null) {
+    setDownloadingFileId(fileObjectId);
+    try {
+      const token = getToken();
+      const res = await fetch(`/files/${encodeURIComponent(fileObjectId)}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        let msg = `Download failed (${res.status})`;
+        try {
+          const data = await res.json();
+          if (data?.detail) msg = String(data.detail);
+        } catch {
+          /* ignore */
+        }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = (filename || fileObjectId).replace(/[/\\?%*:|"<>]/g, '_');
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Download failed');
+    } finally {
+      setDownloadingFileId(null);
+    }
+  }
 
   const detailQuery = useQuery({
     queryKey: ['metals-website-submission', id],
@@ -365,14 +400,24 @@ function DetailPage() {
           {row.files.length > 0 && (
             <section className="rounded-lg border border-gray-200 bg-white p-4">
               <h2 className="text-sm font-semibold text-gray-900">Files</h2>
-              <ul className="mt-3 space-y-1 text-sm">
-                {row.files.map((f) => (
-                  <li key={f.id}>
-                    <a className="text-blue-600 hover:underline" href={`/files/${f.file_object_id}`} target="_blank" rel="noreferrer">
-                      {f.original_name || f.file_object_id}
-                    </a>
-                  </li>
-                ))}
+              <ul className="mt-3 divide-y divide-gray-100 text-sm">
+                {row.files.map((f) => {
+                  const busy = downloadingFileId === f.file_object_id;
+                  return (
+                    <li key={f.id} className="flex items-center justify-between gap-3 py-2">
+                      <span className="truncate text-gray-800">{f.original_name || f.file_object_id}</span>
+                      <AppButton
+                        variant="secondary"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => handleDownloadFile(f.file_object_id, f.original_name)}
+                      >
+                        <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden />
+                        {busy ? 'Downloading…' : 'Download'}
+                      </AppButton>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}

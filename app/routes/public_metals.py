@@ -3,24 +3,33 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 import uuid
-from collections import defaultdict, deque
-from typing import Deque, Dict, List, Optional
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from ..auth.metals_portal_security import get_optional_metals_portal_user
+from ..auth.metals_rate_limit import enforce_metals_public_submission_rate_limit
 from ..db import get_db
 from ..models.models import (
+    FileObject,
     MetalsCatalogCategory,
     MetalsCatalogProduct,
+    MetalsColour,
+    MetalsProductMedia,
+    MetalsProductSlugHistory,
     MetalsWebsiteSubmission,
     MetalsWebsiteSubmissionFile,
     MetalsWebsiteSubmissionItem,
-    PortalMetalsMembership,
     PortalMetalsUser,
+)
+from ..services.file_object_read import read_file_object_bytes
+from ..services.metals_notifications import (
+    enqueue_submission_notifications,
+    schedule_outbox_drain,
 )
 from ..services.metals_website import (
     ALLOWED_KINDS,
@@ -44,29 +53,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/public/metals", tags=["public-metals"])
 
-_RATE_LIMIT_WINDOW_S = 3600
-_RATE_LIMIT_MAX = 20
-_rate_hits: Dict[str, Deque[float]] = defaultdict(deque)
-
-
-def _client_ip(request: Request) -> str:
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    if forwarded:
-        return forwarded
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
-
-
-def _check_rate_limit(ip: str) -> None:
-    now = time.time()
-    q = _rate_hits[ip]
-    while q and now - q[0] > _RATE_LIMIT_WINDOW_S:
-        q.popleft()
-    if len(q) >= _RATE_LIMIT_MAX:
-        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
-    q.append(now)
-
 
 def _parse_items_json(raw: str) -> List[dict]:
     try:
@@ -84,23 +70,6 @@ def _parse_bool_pref(raw: Optional[str], default: bool = True) -> bool:
     if raw is None or str(raw).strip() == "":
         return default
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
-
-
-def _resolve_metals_link(
-    db: Session, metals_user: Optional[PortalMetalsUser]
-) -> tuple[Optional[uuid.UUID], Optional[uuid.UUID]]:
-    if not metals_user:
-        return None, None
-    m = (
-        db.query(PortalMetalsMembership)
-        .filter(
-            PortalMetalsMembership.metals_user_id == metals_user.id,
-            PortalMetalsMembership.status == "active",
-        )
-        .order_by(PortalMetalsMembership.created_at.asc())
-        .first()
-    )
-    return metals_user.id, (m.metals_client_id if m else None)
 
 
 async def _create_submission(
@@ -122,8 +91,9 @@ async def _create_submission(
     files: List[UploadFile],
     db: Session,
     portal_user: Optional[PortalMetalsUser],
+    background_tasks: Optional[BackgroundTasks] = None,
 ) -> dict:
-    _check_rate_limit(_client_ip(request))
+    enforce_metals_public_submission_rate_limit(db, request)
     if kind not in ALLOWED_KINDS:
         raise HTTPException(status_code=400, detail="Invalid kind")
 
@@ -141,49 +111,21 @@ async def _create_submission(
     if len(files) > MAX_FILES:
         raise HTTPException(status_code=400, detail=f"Too many files (max {MAX_FILES})")
 
-    metals_user_id, membership_client_id = _resolve_metals_link(db, portal_user)
-    client = find_or_create_metals_client(
-        db,
-        email=email,
-        company_name=company_name,
-        contact_name=name,
-        phone=phone,
-    )
-    if membership_client_id:
-        client_id = membership_client_id
-    else:
-        client_id = client.id
-
     delivery = (delivery_method or "").strip().lower() or None
     if delivery and delivery not in ("pickup", "delivery"):
         raise HTTPException(status_code=400, detail="delivery_method must be pickup or delivery")
 
-    row = MetalsWebsiteSubmission(
-        submission_code=next_submission_code(db, kind),
-        kind=kind,
-        status=STATUS_NEW,
-        contact_name=name,
-        contact_email=email,
-        contact_phone=phone,
-        company_name=(company_name or "").strip() or None,
-        customer_type=(customer_type or "").strip() or None,
-        project_po=(project_po or "").strip() or None,
-        notes=(notes or "").strip() or None,
-        delivery_method=delivery,
-        delivery_address=(delivery_address or "").strip() or None,
-        notification_prefs={
-            "email": _parse_bool_pref(notify_email, True),
-            "sms": _parse_bool_pref(notify_sms, False),
-        },
-        metals_client_id=client_id,
-        metals_user_id=metals_user_id,
-        source="website",
-        created_at=utcnow(),
-        status_updated_at=utcnow(),
-    )
-    db.add(row)
-    db.flush()
+    # Read uploaded file bytes once before DB transaction retries
+    prepared_uploads: list[tuple[bytes, str, str]] = []
+    for upload in files:
+        if not upload or not (upload.filename or "").strip():
+            continue
+        prepared_uploads.append(await read_upload(upload))
 
+    metals_user_id = portal_user.id if portal_user else None
+
+    # Validate items up front
+    parsed_items: list[dict] = []
     for idx, raw in enumerate(items_raw):
         if not isinstance(raw, dict):
             raise HTTPException(status_code=400, detail="Each item must be an object")
@@ -207,41 +149,87 @@ async def _create_submission(
             prod = db.query(MetalsCatalogProduct).filter(MetalsCatalogProduct.id == catalog_product_id).first()
             if not prod:
                 catalog_product_id = None
-        db.add(
-            MetalsWebsiteSubmissionItem(
-                submission_id=row.id,
-                sort_index=idx,
-                catalog_product_id=catalog_product_id,
-                description=desc[:500],
-                gauge=(str(raw.get("gauge") or "").strip() or None),
-                colour=(str(raw.get("colour") or raw.get("color") or "").strip() or None),
-                quantity=qty_i,
-                notes=(str(raw.get("notes") or "").strip() or None),
-            )
+        parsed_items.append(
+            {
+                "sort_index": idx,
+                "catalog_product_id": catalog_product_id,
+                "description": desc[:500],
+                "gauge": (str(raw.get("gauge") or "").strip() or None),
+                "colour": (str(raw.get("colour") or raw.get("color") or "").strip() or None),
+                "quantity": qty_i,
+                "notes": (str(raw.get("notes") or "").strip() or None),
+            }
         )
 
-    for fidx, upload in enumerate(files):
-        if not upload or not (upload.filename or "").strip():
-            continue
-        content, content_type, original_name = await read_upload(upload)
-        fo = store_attachment(
-            content=content,
-            content_type=content_type,
-            original_name=original_name,
-            created_by=None,
-            db=db,
-        )
-        db.add(
-            MetalsWebsiteSubmissionFile(
-                submission_id=row.id,
-                file_object_id=fo.id,
-                original_name=original_name,
-                sort_index=fidx,
+    # Bounded retry on submission_code uniqueness collision (e.g. concurrent SQLite fallback)
+    row = None
+    for attempt in range(5):
+        try:
+            client = find_or_create_metals_client(
+                db,
+                email=email,
+                company_name=company_name,
+                contact_name=name,
+                phone=phone,
+            )
+            row = MetalsWebsiteSubmission(
+                submission_code=next_submission_code(db, kind),
+                kind=kind,
+                status=STATUS_NEW,
+                contact_name=name,
+                contact_email=email,
+                contact_phone=phone,
+                company_name=(company_name or "").strip() or None,
+                customer_type=(customer_type or "").strip() or None,
+                project_po=(project_po or "").strip() or None,
+                notes=(notes or "").strip() or None,
+                delivery_method=delivery,
+                delivery_address=(delivery_address or "").strip() or None,
+                notification_prefs={
+                    "email": _parse_bool_pref(notify_email, True),
+                    "sms": _parse_bool_pref(notify_sms, False),
+                },
+                metals_client_id=client.id,
+                metals_user_id=metals_user_id,
+                source="website",
                 created_at=utcnow(),
+                status_updated_at=utcnow(),
             )
-        )
+            db.add(row)
+            db.flush()
 
-    db.commit()
+            for it in parsed_items:
+                db.add(MetalsWebsiteSubmissionItem(submission_id=row.id, **it))
+
+            for fidx, (content, content_type, original_name) in enumerate(prepared_uploads):
+                fo = store_attachment(
+                    content=content,
+                    content_type=content_type,
+                    original_name=original_name,
+                    created_by=None,
+                    db=db,
+                )
+                db.add(
+                    MetalsWebsiteSubmissionFile(
+                        submission_id=row.id,
+                        file_object_id=fo.id,
+                        original_name=original_name,
+                        sort_index=fidx,
+                        created_at=utcnow(),
+                    )
+                )
+
+            confirmation_email_status = enqueue_submission_notifications(db, row)
+            db.commit()
+            break
+        except IntegrityError:
+            db.rollback()
+            if attempt == 4:
+                raise HTTPException(status_code=503, detail="Could not assign unique submission code. Please retry.")
+
+    assert row is not None
+    # Non-blocking fast-path outbox drain after commit (periodic recovery worker also handles retries/restarts)
+    schedule_outbox_drain(background_tasks, bind=db.get_bind())
     db.refresh(row)
     # Reload relationships
     row = (
@@ -258,6 +246,7 @@ async def _create_submission(
         **serialize_submission(row),
         "message": "Submitted successfully",
         "status_label": STATUS_LABELS.get(row.status, row.status),
+        "confirmation_email_status": confirmation_email_status,
     }
 
 
@@ -294,13 +283,17 @@ def list_catalog(
     query = (
         db.query(MetalsCatalogProduct)
         .options(joinedload(MetalsCatalogProduct.category))
-        .filter(MetalsCatalogProduct.is_published.is_(True))
+        .filter(
+            MetalsCatalogProduct.is_published.is_(True),
+            MetalsCatalogProduct.lifecycle_status != "archived",
+        )
     )
     if category:
         slug = category.strip().lower()
         query = query.join(MetalsCatalogCategory).filter(
             MetalsCatalogCategory.slug == slug,
             MetalsCatalogCategory.is_published.is_(True),
+            MetalsCatalogCategory.lifecycle_status != "archived",
         )
     if q and q.strip():
         term = f"%{q.strip()}%"
@@ -312,7 +305,10 @@ def list_catalog(
     products = query.order_by(MetalsCatalogProduct.sort_index.asc(), MetalsCatalogProduct.name.asc()).all()
     categories = (
         db.query(MetalsCatalogCategory)
-        .filter(MetalsCatalogCategory.is_published.is_(True))
+        .filter(
+            MetalsCatalogCategory.is_published.is_(True),
+            MetalsCatalogCategory.lifecycle_status != "archived",
+        )
         .order_by(MetalsCatalogCategory.sort_index.asc(), MetalsCatalogCategory.name.asc())
         .all()
     )
@@ -326,30 +322,208 @@ def list_catalog(
             }
             for c in categories
         ],
-        "items": [serialize_catalog_product(p) for p in products],
+        "items": [serialize_catalog_product(p, for_public=True) for p in products],
         "total": len(products),
     }
 
 
-@router.get("/catalog/{slug}")
-def get_catalog_product(slug: str, db: Session = Depends(get_db)):
+@router.get("/catalog/products/{product_id}/image")
+def get_catalog_product_image(
+    product_id: str,
+    v: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Public image stream for published catalog products with an attached file."""
+    try:
+        pid = uuid.UUID(product_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail="Not found") from e
     p = (
         db.query(MetalsCatalogProduct)
-        .options(joinedload(MetalsCatalogProduct.category))
         .filter(
-            MetalsCatalogProduct.slug == slug.strip().lower(),
+            MetalsCatalogProduct.id == pid,
             MetalsCatalogProduct.is_published.is_(True),
+            MetalsCatalogProduct.lifecycle_status != "archived",
+        )
+        .first()
+    )
+    if not p or not p.image_file_object_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    fo = db.query(FileObject).filter(FileObject.id == p.image_file_object_id).first()
+    if not fo:
+        raise HTTPException(status_code=404, detail="Not found")
+    data = read_file_object_bytes(fo)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    cache_header = (
+        "public, max-age=31536000, immutable"
+        if v and v == str(p.image_file_object_id)
+        else "public, max-age=3600"
+    )
+    return Response(
+        content=data,
+        media_type=fo.content_type or "image/jpeg",
+        headers={"Cache-Control": cache_header, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/catalog/products/{product_id}/media/{media_id}")
+def get_catalog_product_public_media(
+    product_id: str,
+    media_id: str,
+    v: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Public media/document stream: strictly enforces published product + is_public=True."""
+    try:
+        pid = uuid.UUID(product_id)
+        mid = uuid.UUID(media_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail="Not found") from e
+    p = (
+        db.query(MetalsCatalogProduct)
+        .filter(
+            MetalsCatalogProduct.id == pid,
+            MetalsCatalogProduct.is_published.is_(True),
+            MetalsCatalogProduct.lifecycle_status != "archived",
         )
         .first()
     )
     if not p:
+        raise HTTPException(status_code=404, detail="Not found")
+    row = (
+        db.query(MetalsProductMedia)
+        .filter(
+            MetalsProductMedia.id == mid,
+            MetalsProductMedia.product_id == pid,
+            MetalsProductMedia.is_public.is_(True),
+        )
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    fo = db.query(FileObject).filter(FileObject.id == row.file_object_id).first()
+    if not fo:
+        raise HTTPException(status_code=404, detail="Not found")
+    data = read_file_object_bytes(fo)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    cache_header = (
+        "public, max-age=31536000, immutable"
+        if v and v == str(row.file_object_id)
+        else "public, max-age=3600"
+    )
+    return Response(
+        content=data,
+        media_type=fo.content_type or "application/octet-stream",
+        headers={"Cache-Control": cache_header, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/catalog/colours/{colour_id}/swatch")
+def get_public_colour_swatch(
+    colour_id: str,
+    v: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    try:
+        cid = uuid.UUID(colour_id)
+    except Exception as e:
+        raise HTTPException(status_code=404, detail="Not found") from e
+    col = (
+        db.query(MetalsColour)
+        .filter(MetalsColour.id == cid, MetalsColour.is_active.is_(True))
+        .first()
+    )
+    if not col or not col.swatch_file_object_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    fo = db.query(FileObject).filter(FileObject.id == col.swatch_file_object_id).first()
+    if not fo:
+        raise HTTPException(status_code=404, detail="Not found")
+    data = read_file_object_bytes(fo)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    cache_header = (
+        "public, max-age=31536000, immutable"
+        if v and v == str(col.swatch_file_object_id)
+        else "public, max-age=3600"
+    )
+    return Response(
+        content=data,
+        media_type=fo.content_type or "image/png",
+        headers={"Cache-Control": cache_header, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/catalog/{slug}")
+def get_catalog_product(slug: str, db: Session = Depends(get_db)):
+    lookup = slug.strip().lower()
+    redirected_from: Optional[str] = None
+    p = (
+        db.query(MetalsCatalogProduct)
+        .options(joinedload(MetalsCatalogProduct.category))
+        .filter(
+            MetalsCatalogProduct.slug == lookup,
+            MetalsCatalogProduct.is_published.is_(True),
+            MetalsCatalogProduct.lifecycle_status != "archived",
+        )
+        .first()
+    )
+    if not p:
+        hist = (
+            db.query(MetalsProductSlugHistory)
+            .filter(MetalsProductSlugHistory.slug == lookup)
+            .first()
+        )
+        if hist:
+            p = (
+                db.query(MetalsCatalogProduct)
+                .options(joinedload(MetalsCatalogProduct.category))
+                .filter(
+                    MetalsCatalogProduct.id == hist.product_id,
+                    MetalsCatalogProduct.is_published.is_(True),
+                    MetalsCatalogProduct.lifecycle_status != "archived",
+                )
+                .first()
+            )
+            if p:
+                redirected_from = lookup
+    if not p:
         raise HTTPException(status_code=404, detail="Product not found")
-    return serialize_catalog_product(p)
+
+    data = serialize_catalog_product(p, for_public=True)
+    if redirected_from:
+        data["canonical_slug"] = p.slug
+        data["redirected_from_slug"] = redirected_from
+
+    # Include only public media/documents
+    public_media = (
+        db.query(MetalsProductMedia)
+        .filter(
+            MetalsProductMedia.product_id == p.id,
+            MetalsProductMedia.is_public.is_(True),
+        )
+        .order_by(MetalsProductMedia.is_primary.desc(), MetalsProductMedia.sort_index.asc())
+        .all()
+    )
+    data["media"] = [
+        {
+            "id": str(m.id),
+            "media_kind": m.media_kind,
+            "title": m.title,
+            "alt_text": m.alt_text,
+            "is_primary": bool(m.is_primary),
+            "url": f"/public/metals/catalog/products/{p.id}/media/{m.id}?v={m.file_object_id}",
+        }
+        for m in public_media
+    ]
+    return data
 
 
 @router.post("/estimates")
 async def create_estimate(
     request: Request,
+    background_tasks: BackgroundTasks,
     contact_name: str = Form(...),
     contact_email: str = Form(...),
     contact_phone: Optional[str] = Form(None),
@@ -391,12 +565,14 @@ async def create_estimate(
         files=upload_files,
         db=db,
         portal_user=portal_user,
+        background_tasks=background_tasks,
     )
 
 
 @router.post("/orders")
 async def create_order(
     request: Request,
+    background_tasks: BackgroundTasks,
     contact_name: str = Form(...),
     contact_email: str = Form(...),
     contact_phone: Optional[str] = Form(None),
@@ -439,4 +615,5 @@ async def create_order(
         files=upload_files,
         db=db,
         portal_user=portal_user,
+        background_tasks=background_tasks,
     )

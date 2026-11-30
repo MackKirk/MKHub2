@@ -110,8 +110,11 @@ def access_session_is_current(user: User, payload: dict) -> bool:
 
 
 def _user_from_access_payload(db: Session, payload: dict) -> User:
-    # Portal JWTs must never authenticate as staff.
-    if payload.get("principal") == "hub_portal":
+    # Non-staff principals (e.g. hub_portal, metals_portal) and refresh tokens must never authenticate as staff.
+    principal = payload.get("principal")
+    if principal is not None and principal != "staff":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    if payload.get("type") in ("refresh", "portal_refresh", "metals_portal_refresh"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     user_id_raw = payload.get("sub")
     try:

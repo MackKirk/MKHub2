@@ -34,14 +34,41 @@ def test_serialize_catalog_product_minimal():
         description = "Long"
         specs = {"gauges": ["24ga"]}
         image_url = None
+        image_file_object_id = None
         is_published = True
         sort_index = 1
+        category_id = None
         category = _Cat()
 
     data = serialize_catalog_product(_P())
     assert data["slug"] == "standing-seam"
     assert data["category"]["slug"] == "panels"
+    assert data["image_url"] is None
+    assert data["image_file_object_id"] is None
     assert KIND_ESTIMATE == "estimate"
+
+
+def test_serialize_catalog_product_with_file_object_image():
+    fo_id = uuid.uuid4()
+    pid = uuid.uuid4()
+
+    class _P:
+        id = pid
+        slug = "flush-wall"
+        name = "Flush Wall"
+        short_description = None
+        description = None
+        specs = {}
+        image_url = None
+        image_file_object_id = fo_id
+        is_published = True
+        sort_index = 2
+        category_id = None
+        category = None
+
+    data = serialize_catalog_product(_P(), for_public=True)
+    assert data["image_file_object_id"] == str(fo_id)
+    assert data["image_url"] == f"/public/metals/catalog/products/{pid}/image?v={fo_id}"
 
 
 def test_public_routes_registered():

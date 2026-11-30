@@ -39,6 +39,8 @@ from .routes.portal_hub_staff import router as portal_hub_staff_router, share_ro
 from .routes.public_metals import router as public_metals_router
 from .routes.portal_metals import router as portal_metals_router
 from .routes.metals_website import router as metals_website_router
+from .routes.metals_catalog import router as metals_catalog_router
+from .routes.metals_catalog_libraries import router as metals_catalog_libraries_router
 from .routes.employees import router as employees_router
 from .routes.calendar import router as calendar_router
 from .routes.settings import router as settings_router
@@ -285,6 +287,8 @@ def create_app() -> FastAPI:
     app.include_router(public_metals_router)
     app.include_router(portal_metals_router)
     app.include_router(metals_website_router, dependencies=_hub)
+    app.include_router(metals_catalog_router, dependencies=_hub)
+    app.include_router(metals_catalog_libraries_router, dependencies=_hub)
     app.include_router(employees_router, dependencies=_hub)
     app.include_router(calendar_router, dependencies=_hub)
     app.include_router(auto_tasks_router, dependencies=_hub)
@@ -693,6 +697,7 @@ def create_app() -> FastAPI:
 
                         from .models.models import (
                             PortalMetalsUser,
+                            PortalMetalsEmailVerification,
                             PortalMetalsRefreshToken,
                             PortalMetalsPasswordReset,
                             PortalMetalsMembership,
@@ -701,6 +706,9 @@ def create_app() -> FastAPI:
                             MetalsWebsiteSubmission,
                             MetalsWebsiteSubmissionItem,
                             MetalsWebsiteSubmissionFile,
+                            MetalsSubmissionCounter,
+                            MetalsRateLimitEvent,
+                            MetalsNotificationOutbox,
                         )
 
                         Base.metadata.create_all(
@@ -711,6 +719,7 @@ def create_app() -> FastAPI:
                                 PortalHubInvite.__table__,
                                 PortalHubRefreshToken.__table__,
                                 PortalMetalsUser.__table__,
+                                PortalMetalsEmailVerification.__table__,
                                 PortalMetalsRefreshToken.__table__,
                                 PortalMetalsPasswordReset.__table__,
                                 PortalMetalsMembership.__table__,
@@ -719,9 +728,18 @@ def create_app() -> FastAPI:
                                 MetalsWebsiteSubmission.__table__,
                                 MetalsWebsiteSubmissionItem.__table__,
                                 MetalsWebsiteSubmissionFile.__table__,
+                                MetalsSubmissionCounter.__table__,
+                                MetalsRateLimitEvent.__table__,
+                                MetalsNotificationOutbox.__table__,
                             ],
                         )
                         db.commit()
+                        _add_column_if_missing(
+                            db, "portal_metals_users", "email_verified_at", "TIMESTAMPTZ NULL"
+                        )
+                        _add_column_if_missing(
+                            db, "portal_metals_password_resets", "token_hash", "VARCHAR(64) NULL"
+                        )
                         _add_column_if_missing(
                             db, "client_files", "customer_visible", "BOOLEAN NOT NULL DEFAULT FALSE"
                         )
@@ -4212,6 +4230,39 @@ def create_app() -> FastAPI:
                 raise FastAPIHTTPException(status_code=404, detail="Not found")
             # For SPA routes like /home, serve index.html with no-cache
             return FileResponse(INDEX_PATH, headers={"Cache-Control":"no-cache, no-store, must-revalidate"})
+
+    # Periodic in-process recovery worker for durable MK Metals notification outbox
+    _metals_outbox_task: dict = {"task": None}
+
+    @app.on_event("startup")
+    async def _start_metals_outbox_recovery_loop():
+        import asyncio
+        from .services.metals_notifications import process_due_metals_notifications
+
+        async def _loop():
+            # Initial brief delay so startup finishes cleanly before first recovery sweep
+            await asyncio.sleep(5)
+            while True:
+                try:
+                    await asyncio.to_thread(process_due_metals_notifications, batch_size=20)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as _outbox_err:
+                    # Graceful no-op if Phase 2 migration table is not yet created
+                    print(f"[metals-outbox] recovery sweep skipped/failed (non-critical): {type(_outbox_err).__name__}")
+                await asyncio.sleep(30)
+
+        _metals_outbox_task["task"] = asyncio.create_task(_loop())
+
+    @app.on_event("shutdown")
+    async def _stop_metals_outbox_recovery_loop():
+        task = _metals_outbox_task.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except Exception:
+                pass
 
     return app
 

@@ -25,6 +25,12 @@ export const METALS_CUSTOMERS_READ = 'metals:customers:read';
 export const METALS_CUSTOMERS_WRITE = 'metals:customers:write';
 export const METALS_WEBSITE_READ = 'metals:website:read';
 export const METALS_WEBSITE_WRITE = 'metals:website:write';
+export const METALS_CATALOG_READ = 'metals:catalog:read';
+export const METALS_CATALOG_WRITE = 'metals:catalog:write';
+export const METALS_CATALOG_PUBLISH = 'metals:catalog:publish';
+export const METALS_CATALOG_SETTINGS_WRITE = 'metals:catalog:settings:write';
+export const METALS_CATALOG_PRICING_READ = 'metals:catalog:pricing:read';
+export const METALS_CATALOG_PRICING_WRITE = 'metals:catalog:pricing:write';
 
 /** Categories only in Hub product (Business is shared but remapped per product). */
 export const HUB_ONLY_CATEGORY_IDS = new Set([
@@ -39,6 +45,7 @@ export const HUB_ONLY_CATEGORY_IDS = new Set([
 
 /** Categories only in Metals product. */
 export const METALS_ONLY_CATEGORY_IDS = new Set([
+  'our-products',
   'sales', // Quotations
 ]);
 

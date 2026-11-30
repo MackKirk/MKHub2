@@ -71,10 +71,17 @@ python scripts/run_create_metals_website_tables.py
 
 ## Brand assets
 
-- `public/assets/brand/mkm-logo.png` — primary logo (header / hero)
+- `public/assets/brand/mkm-logo.png` — primary logo (header)
 - `public/assets/brand/globe.svg` / `globe.png` — favicon
 
-Optional shop photography (drop in when available; Home uses CSS steel hero until then):
+### Home hero media
 
-- `public/assets/media/hero.jpg` — full-bleed hero background
-- `public/assets/media/shop-01.jpg` — optional secondary shop image
+Served under the site base (`/website/` in production). Paths use `import.meta.env.BASE_URL`.
+
+| File | Role |
+|------|------|
+| `public/assets/media/hero/MK-Metals-U-Channel.mp4` | Desktop scroll-scrubbed fabrication video (no autoplay/loop/controls) |
+| `public/assets/media/hero/hero-poster.jpg` | First frame of the MP4 — loading poster (flat sheet) |
+| `public/assets/media/hero/hero-static.jpg` | Folded U-channel still — mobile, reduced motion, or video failure |
+
+Scroll progress is independent of media: first **65%** of the ~**200vh** desktop track maps the full video; the last **35%** holds the final frame. To swap a longer sequence later, replace the MP4 (and re-extract the poster) without changing the hero layout.

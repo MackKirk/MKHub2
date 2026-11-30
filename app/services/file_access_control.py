@@ -48,6 +48,10 @@ from ..models.models import (
     MetalsClient,
     MetalsClientFile,
     MetalsClientIdMap,
+    MetalsWebsiteSubmissionFile,
+    MetalsCatalogProduct,
+    MetalsProductMedia,
+    MetalsColour,
 )
 from ..services.permissions import is_admin
 from ..services.safety_sign_request_access import user_has_any_sign_request_on_project
@@ -371,6 +375,18 @@ def assert_can_read_storage_key(user: User, db: Session, storage_key: str) -> No
     if fo_by_key:
         assert_can_read_file_object(user, db, fo_by_key)
         return
+    if "/metals-website/" in f"/{norm.lower()}":
+        if _has_permission(user, "metals:website:read") or _has_permission(user, "metals:website:write"):
+            return
+        raise _forbidden("missing metals:website:read for metals website attachment")
+    if "/metals-catalog/" in f"/{norm.lower()}":
+        if (
+            _has_permission(user, "metals:catalog:read")
+            or _has_permission(user, "metals:catalog:write")
+            or _has_permission(user, "metals:catalog:settings:write")
+        ):
+            return
+        raise _forbidden("missing metals:catalog:read for metals catalog file")
     p, c, e, cat = infer_scope_from_storage_key(db, storage_key)
     if p:
         try:
@@ -949,6 +965,41 @@ def assert_can_read_file_object(user: User, db: Session, fo: FileObject) -> None
         if _has_permission(user, "print_shop:read") or _has_permission(user, "print_shop:write"):
             return
         raise _forbidden("missing print_shop:read for print shop supply file")
+
+    mwsf = (
+        db.query(MetalsWebsiteSubmissionFile)
+        .filter(MetalsWebsiteSubmissionFile.file_object_id == fo.id)
+        .first()
+    )
+    if mwsf:
+        if _has_permission(user, "metals:website:read") or _has_permission(user, "metals:website:write"):
+            return
+        raise _forbidden("missing metals:website:read for metals website attachment")
+
+    if (
+        (fo.source_ref or "") == "metals-website"
+        or (isinstance(fo.tags, dict) and fo.tags.get("scope") == "metals-website")
+        or "/metals-website/" in (getattr(fo, "key", None) or "").replace("\\", "/").lower()
+    ):
+        if _has_permission(user, "metals:website:read") or _has_permission(user, "metals:website:write"):
+            return
+        raise _forbidden("missing metals:website:read for metals website attachment")
+
+    if (
+        (fo.source_ref or "") == "metals-catalog"
+        or (isinstance(fo.tags, dict) and fo.tags.get("scope") == "metals-catalog")
+        or "/metals-catalog/" in (getattr(fo, "key", None) or "").replace("\\", "/").lower()
+        or db.query(MetalsProductMedia).filter(MetalsProductMedia.file_object_id == fo.id).first() is not None
+        or db.query(MetalsCatalogProduct).filter(MetalsCatalogProduct.image_file_object_id == fo.id).first() is not None
+        or db.query(MetalsColour).filter(MetalsColour.swatch_file_object_id == fo.id).first() is not None
+    ):
+        if (
+            _has_permission(user, "metals:catalog:read")
+            or _has_permission(user, "metals:catalog:write")
+            or _has_permission(user, "metals:catalog:settings:write")
+        ):
+            return
+        raise _forbidden("missing metals:catalog:read for metals catalog file")
 
     proj_img = (
         db.query(Project)

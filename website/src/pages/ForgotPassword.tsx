@@ -25,7 +25,7 @@ export default function ForgotPassword() {
   }
 
   return (
-    <div className="mx-auto max-w-md px-4 py-16">
+    <div className="mx-auto w-full max-w-md px-4 py-16 sm:px-6 md:px-8">
       <h1 className="font-display text-4xl font-extrabold tracking-tight">Forgot password</h1>
       <p className="mt-2 text-sm text-metals-steel/70">
         Enter the email for your Mack Kirk Metals account and we&apos;ll send a reset link if it exists.

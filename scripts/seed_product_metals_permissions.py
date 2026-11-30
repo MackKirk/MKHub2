@@ -149,6 +149,42 @@ def seed_product_metals_permissions():
                 "description": "Allows updating website submissions, converting estimates to quotes, and confirming orders",
                 "sort_index": 51,
             },
+            {
+                "key": "metals:catalog:read",
+                "label": "Our Products",
+                "description": "Allows viewing the MK Metals catalog products and shared libraries",
+                "sort_index": 60,
+            },
+            {
+                "key": "metals:catalog:write",
+                "label": "Our Products (edit drafts)",
+                "description": "Allows creating, updating, duplicating, and organizing MK Metals catalog products",
+                "sort_index": 61,
+            },
+            {
+                "key": "metals:catalog:publish",
+                "label": "Our Products (publish/archive)",
+                "description": "Allows publishing, unpublishing, and archiving MK Metals catalog products",
+                "sort_index": 62,
+            },
+            {
+                "key": "metals:catalog:settings:write",
+                "label": "Catalog Libraries & Settings",
+                "description": "Allows managing shared materials, gauges, coatings, colours, UOMs, services, and templates",
+                "sort_index": 63,
+            },
+            {
+                "key": "metals:catalog:pricing:read",
+                "label": "Catalog Pricing (view)",
+                "description": "Allows viewing MK Metals product pricing configuration (Phase 3C readiness)",
+                "sort_index": 64,
+            },
+            {
+                "key": "metals:catalog:pricing:write",
+                "label": "Catalog Pricing (edit)",
+                "description": "Allows editing MK Metals product pricing configuration (Phase 3C readiness)",
+                "sort_index": 65,
+            },
         ]
 
         for perm_data in perms:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -12,6 +12,11 @@ from sqlalchemy.orm import Session
 from ..auth.security import get_current_user, require_permissions
 from ..db import get_db
 from ..models.models import MetalsClient, MetalsWebsiteSubmission, Quote, User
+from ..services.metals_notifications import (
+    OUTBOX_STATUS_PENDING,
+    enqueue_status_change_notification,
+    schedule_outbox_drain,
+)
 from ..services.metals_website import (
     ALLOWED_STATUSES,
     STATUS_CONFIRMED,
@@ -112,6 +117,7 @@ def get_submission(
 def patch_submission(
     submission_id: str,
     body: PatchSubmissionBody,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
     __: Any = Depends(require_permissions("metals:website:write")),
@@ -124,11 +130,13 @@ def patch_submission(
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
 
+    old_status = row.status
     if body.status is not None:
         if body.status not in ALLOWED_STATUSES:
             raise HTTPException(status_code=400, detail="Invalid status")
-        row.status = body.status
-        row.status_updated_at = utcnow()
+        if body.status != row.status:
+            row.status = body.status
+            row.status_updated_at = utcnow()
     if body.internal_notes is not None:
         row.internal_notes = body.internal_notes.strip() or None
     if body.metals_client_id is not None:
@@ -149,7 +157,10 @@ def patch_submission(
             row.metals_client_id = cid
 
     row.updated_at = utcnow()
+    outbox_row = enqueue_status_change_notification(db, row, old_status, row.status)
     db.commit()
+    if outbox_row is not None and outbox_row.status == OUTBOX_STATUS_PENDING:
+        schedule_outbox_drain(background_tasks, bind=db.get_bind())
     row = submission_query(db).filter(MetalsWebsiteSubmission.id == sid).first()
     return serialize_submission(row, include_internal=True)
 
@@ -157,6 +168,7 @@ def patch_submission(
 @router.post("/submissions/{submission_id}/convert-to-quote")
 def convert_to_quote(
     submission_id: str,
+    background_tasks: BackgroundTasks,
     body: ConvertQuoteBody = ConvertQuoteBody(),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -169,11 +181,15 @@ def convert_to_quote(
     row = submission_query(db).filter(MetalsWebsiteSubmission.id == sid).first()
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
+    old_status = row.status
     if row.status == "new":
         row.status = STATUS_IN_REVIEW
         row.status_updated_at = utcnow()
     quote = convert_estimate_to_quote(db, row, estimator_id=user.id)
+    outbox_row = enqueue_status_change_notification(db, row, old_status, row.status)
     db.commit()
+    if outbox_row is not None and outbox_row.status == OUTBOX_STATUS_PENDING:
+        schedule_outbox_drain(background_tasks, bind=db.get_bind())
     return {
         "submission": serialize_submission(row, include_internal=True),
         "quote_id": str(quote.id),
@@ -185,6 +201,7 @@ def convert_to_quote(
 @router.post("/submissions/{submission_id}/confirm-order")
 def confirm_order(
     submission_id: str,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
     __: Any = Depends(require_permissions("metals:website:write")),
@@ -198,10 +215,15 @@ def confirm_order(
         raise HTTPException(status_code=404, detail="Not found")
     if row.kind != "order":
         raise HTTPException(status_code=400, detail="Only orders can be confirmed")
-    row.status = STATUS_CONFIRMED
-    row.status_updated_at = utcnow()
+    old_status = row.status
+    if row.status != STATUS_CONFIRMED:
+        row.status = STATUS_CONFIRMED
+        row.status_updated_at = utcnow()
     row.updated_at = utcnow()
+    outbox_row = enqueue_status_change_notification(db, row, old_status, row.status)
     db.commit()
+    if outbox_row is not None and outbox_row.status == OUTBOX_STATUS_PENDING:
+        schedule_outbox_drain(background_tasks, bind=db.get_bind())
     row = submission_query(db).filter(MetalsWebsiteSubmission.id == sid).first()
     return serialize_submission(row, include_internal=True)
 

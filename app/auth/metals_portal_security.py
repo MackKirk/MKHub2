@@ -80,6 +80,21 @@ def get_current_metals_portal_user(
     return _metals_user_from_access_payload(db, payload)
 
 
+def get_verified_metals_portal_user(
+    user: PortalMetalsUser = Depends(get_current_metals_portal_user),
+) -> PortalMetalsUser:
+    """Require an authenticated MK Metals portal user with a verified email address.
+
+    Enforces verified identity for sensitive / future checkout actions.
+    """
+    if user.email_verified_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification is required for this action.",
+        )
+    return user
+
+
 def get_optional_metals_portal_user(
     creds: Optional[HTTPAuthorizationCredentials] = Depends(http_bearer),
     db: Session = Depends(get_db),
@@ -99,6 +114,7 @@ __all__ = [
     "create_metals_refresh_token",
     "get_current_metals_portal_user",
     "get_optional_metals_portal_user",
+    "get_verified_metals_portal_user",
     "get_password_hash",
     "metals_user_session_version",
     "verify_password",

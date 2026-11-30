@@ -60,8 +60,8 @@ export default function Register() {
         },
       );
       persistTokens(data.access_token, data.refresh_token);
-      toast.success('Account created');
-      navigate('/account?welcome=1', { replace: true });
+      toast.success('Account created — check your email to verify');
+      navigate('/account?verify=pending', { replace: true });
     } catch (err) {
       const message = err instanceof ApiError ? err.message : 'Registration failed';
       if (/already exists/i.test(message)) {
@@ -75,10 +75,11 @@ export default function Register() {
   }
 
   return (
-    <div className="mx-auto max-w-lg px-4 py-16">
+    <div className="mx-auto w-full max-w-lg px-4 py-16 sm:px-6 md:px-8">
       <h1 className="font-display text-4xl font-extrabold tracking-tight">Create account</h1>
       <p className="mt-2 text-sm text-metals-steel/70">
-        Track estimates and orders. Use the same email you submitted with to claim past requests.
+        Track estimates and orders. Verify your email after registering to link any past guest
+        requests submitted with the same address.
       </p>
       <form onSubmit={onSubmit} className="mt-8 space-y-4" noValidate>
         <div className="grid gap-4 sm:grid-cols-2">

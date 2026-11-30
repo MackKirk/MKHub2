@@ -893,7 +893,8 @@ def serve_local_file(
     return FileResponse(
         path=str(file_path_obj),
         media_type=content_type,
-        filename=file_path_obj.name
+        filename=file_path_obj.name,
+        headers={"X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -931,6 +932,7 @@ def serve_local_file_inline(
     return FileResponse(
         path=str(file_path_obj),
         media_type=content_type,
+        headers={"X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -977,7 +979,11 @@ def serve_file_inline_by_id(
             guessed = guess_type(str(file_path))
             if guessed[0]:
                 ct = guessed[0]
-        headers = {"Content-Disposition": "inline", "Accept-Ranges": "bytes"}
+        headers = {
+            "Content-Disposition": "inline",
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+        }
         if ct.startswith("video/"):
             headers["Cache-Control"] = "private, max-age=3600"
         return FileResponse(
@@ -1016,7 +1022,11 @@ def serve_file_inline_by_id(
         logger.warning("Inline fetch failed for file %s: HTTP %s", file_id, upstream.status_code)
         raise HTTPException(status_code=502, detail="Could not read file from storage")
 
-    headers = {"Content-Disposition": "inline", "Accept-Ranges": "bytes"}
+    headers = {
+        "Content-Disposition": "inline",
+        "Accept-Ranges": "bytes",
+        "X-Content-Type-Options": "nosniff",
+    }
     content_range = upstream.headers.get("content-range")
     if content_range:
         headers["Content-Range"] = content_range
@@ -1089,7 +1099,8 @@ def download(
         return FileResponse(
             path=str(file_path),
             media_type=content_type,
-            filename=download_filename
+            filename=download_filename,
+            headers={"X-Content-Type-Options": "nosniff"},
         )
     
     # For blob storage, return download URL

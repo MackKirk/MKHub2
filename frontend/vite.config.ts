@@ -62,6 +62,7 @@ const backendProxyPrefixes = [
   '/projects',
   '/properties',
   '/proposals',
+  '/public',
   '/quotes',
   '/reviews',
   '/safety',

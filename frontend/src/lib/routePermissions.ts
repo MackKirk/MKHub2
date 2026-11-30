@@ -1,4 +1,4 @@
-import { METALS_CUSTOMERS_READ, METALS_WEBSITE_READ } from '@/lib/productScope';
+import { METALS_CATALOG_READ, METALS_CUSTOMERS_READ, METALS_WEBSITE_READ } from '@/lib/productScope';
 
 export type RoutePermissionRule = {
   /** Path prefix or exact path (matched with trailing-slash normalized). */
@@ -33,6 +33,9 @@ export const ROUTE_PERMISSION_RULES: RoutePermissionRule[] = [
 
   // Customers (metals before hub)
   { path: '/metals/website', permission: METALS_WEBSITE_READ },
+  { path: '/metals/products/categories', permission: METALS_CATALOG_READ },
+  { path: '/metals/products/settings', permission: METALS_CATALOG_READ },
+  { path: '/metals/products', permission: METALS_CATALOG_READ },
   { path: '/metals/customers', permission: METALS_CUSTOMERS_READ },
   { path: '/customers', permission: 'business:customers:read' },
 

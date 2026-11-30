@@ -1,6 +1,8 @@
 """Shared helpers for MK Metals public website submissions and catalog."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import logging
 import os
@@ -11,7 +13,7 @@ from typing import Any, Optional
 
 from fastapi import HTTPException, UploadFile
 from slugify import slugify
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session, joinedload
 
 from ..config import settings
@@ -20,6 +22,7 @@ from ..models.models import (
     MetalsCatalogProduct,
     MetalsClient,
     MetalsClientContact,
+    MetalsSubmissionCounter,
     MetalsWebsiteSubmission,
     MetalsWebsiteSubmissionFile,
     MetalsWebsiteSubmissionItem,
@@ -83,23 +86,83 @@ def normalize_email(email: str) -> str:
     return (email or "").strip().lower()
 
 
+def _max_existing_submission_number(db: Session, prefix: str, year: int) -> int:
+    full_prefix = f"{prefix}-{year}-"
+    rows = (
+        db.query(MetalsWebsiteSubmission.submission_code)
+        .filter(MetalsWebsiteSubmission.submission_code.like(f"{full_prefix}%"))
+        .all()
+    )
+    highest = 0
+    for (code,) in rows:
+        if not code:
+            continue
+        try:
+            num = int(str(code).rsplit("-", 1)[-1])
+            if num > highest:
+                highest = num
+        except Exception:
+            continue
+    return highest
+
+
 def next_submission_code(db: Session, kind: str) -> str:
+    """Generate a concurrency-safe unique submission code (MKE-YYYY-NNNNN / MKO-YYYY-NNNNN).
+
+    Uses an atomic counter table seeded lazily from existing submissions so historical
+    sequences are preserved and concurrent requests never produce duplicates.
+    """
     year = utcnow().year
     prefix = "MKE" if kind == KIND_ESTIMATE else "MKO"
-    full_prefix = f"{prefix}-{year}-"
-    last = (
-        db.query(MetalsWebsiteSubmission)
-        .filter(MetalsWebsiteSubmission.submission_code.like(f"{full_prefix}%"))
-        .order_by(MetalsWebsiteSubmission.submission_code.desc())
+    dialect = db.bind.dialect.name if db.bind is not None else ""
+
+    if dialect == "postgresql":
+        # Atomic single-statement upsert + increment on PostgreSQL; row lock on PK prevents duplicates
+        existing_max = _max_existing_submission_number(db, prefix, year)
+        res = db.execute(
+            text(
+                "INSERT INTO metals_submission_counters (prefix, year, last_number) "
+                "VALUES (:prefix, :year, :seed_next) "
+                "ON CONFLICT (prefix, year) DO UPDATE "
+                "SET last_number = GREATEST(metals_submission_counters.last_number, :seed) + 1 "
+                "RETURNING last_number"
+            ),
+            {"prefix": prefix, "year": year, "seed": existing_max, "seed_next": existing_max + 1},
+        )
+        n = int(res.scalar_one())
+        return f"{prefix}-{year}-{n:05d}"
+
+    if dialect == "sqlite":
+        existing_max = _max_existing_submission_number(db, prefix, year)
+        res = db.execute(
+            text(
+                "INSERT INTO metals_submission_counters (prefix, year, last_number) "
+                "VALUES (:prefix, :year, :seed_next) "
+                "ON CONFLICT (prefix, year) DO UPDATE "
+                "SET last_number = MAX(metals_submission_counters.last_number, :seed) + 1 "
+                "RETURNING last_number"
+            ),
+            {"prefix": prefix, "year": year, "seed": existing_max, "seed_next": existing_max + 1},
+        )
+        n = int(res.scalar_one())
+        return f"{prefix}-{year}-{n:05d}"
+
+    # SQLite / generic transactional fallback
+    counter = (
+        db.query(MetalsSubmissionCounter)
+        .filter(MetalsSubmissionCounter.prefix == prefix, MetalsSubmissionCounter.year == year)
         .first()
     )
-    n = 1
-    if last and last.submission_code:
-        try:
-            n = int(str(last.submission_code).rsplit("-", 1)[-1]) + 1
-        except Exception:
-            n = 1
-    return f"{full_prefix}{n:05d}"
+    existing_max = _max_existing_submission_number(db, prefix, year)
+    if counter is None:
+        n = existing_max + 1
+        db.add(MetalsSubmissionCounter(prefix=prefix, year=year, last_number=n))
+        db.flush()
+    else:
+        n = max(int(counter.last_number or 0), existing_max) + 1
+        counter.last_number = n
+        db.flush()
+    return f"{prefix}-{year}-{n:05d}"
 
 
 def _attachment_key(original_name: str) -> str:
@@ -272,8 +335,21 @@ def metals_client_display_name(db: Session, client_id: uuid.UUID) -> Optional[st
     return c.display_name or c.name
 
 
-def claim_submissions_for_user(db: Session, user: PortalMetalsUser, metals_client_id: uuid.UUID) -> int:
+def claim_submissions_for_user(
+    db: Session,
+    user: PortalMetalsUser,
+    metals_client_id: Optional[uuid.UUID] = None,
+) -> int:
+    """Attach historical unclaimed guest submissions matching the user's VERIFIED email.
+
+    Defense-in-depth: refuses to claim anything if email_verified_at is not set, and never
+    overwrites an existing metals_user_id or grants company-wide membership.
+    """
+    if getattr(user, "email_verified_at", None) is None:
+        return 0
     email = normalize_email(user.email)
+    if not email:
+        return 0
     rows = (
         db.query(MetalsWebsiteSubmission)
         .filter(
@@ -285,24 +361,56 @@ def claim_submissions_for_user(db: Session, user: PortalMetalsUser, metals_clien
     n = 0
     for row in rows:
         row.metals_user_id = user.id
-        if row.metals_client_id is None:
+        if metals_client_id is not None and row.metals_client_id is None:
             row.metals_client_id = metals_client_id
         n += 1
     return n
 
 
-def serialize_catalog_product(p: MetalsCatalogProduct, *, include_unpublished: bool = False) -> dict[str, Any]:
+def catalog_product_image_url(p: MetalsCatalogProduct, *, for_public: bool = True) -> Optional[str]:
+    """Prefer streamed file endpoint when a file object is attached; else stored image_url."""
+    if p.image_file_object_id:
+        v = str(p.image_file_object_id)
+        if for_public:
+            return f"/public/metals/catalog/products/{p.id}/image?v={v}"
+        return f"/metals/catalog/products/{p.id}/image?v={v}"
+    return p.image_url or None
+
+
+def serialize_catalog_product(
+    p: MetalsCatalogProduct,
+    *,
+    include_unpublished: bool = False,
+    for_public: bool = True,
+) -> dict[str, Any]:
     cat = p.category
-    return {
+    sales_mode = getattr(p, "sales_mode", None) or "quote_only"
+    lifecycle_status = getattr(p, "lifecycle_status", None) or ("active" if p.is_published else "draft")
+    data: dict[str, Any] = {
         "id": str(p.id),
+        "sku": getattr(p, "sku", None),
         "slug": p.slug,
         "name": p.name,
         "short_description": p.short_description,
         "description": p.description,
         "specs": p.specs or {},
-        "image_url": p.image_url,
+        "image_url": catalog_product_image_url(p, for_public=for_public),
+        "image_file_object_id": str(p.image_file_object_id) if p.image_file_object_id else None,
+        "sales_mode": sales_mode,
+        "lifecycle_status": lifecycle_status,
         "is_published": bool(p.is_published),
+        "is_online_purchasable": False,
+        "default_uom_code": getattr(p, "default_uom_code", None),
+        "min_order_qty": float(p.min_order_qty) if getattr(p, "min_order_qty", None) is not None else None,
+        "max_order_qty": float(p.max_order_qty) if getattr(p, "max_order_qty", None) is not None else None,
+        "qty_step": float(p.qty_step) if getattr(p, "qty_step", None) is not None else None,
+        "lead_time_note": getattr(p, "lead_time_note", None),
+        "availability_status": getattr(p, "availability_status", None) or "made_to_order",
+        "allow_custom_request_notes": bool(getattr(p, "allow_custom_request_notes", True)),
+        "custom_request_label": getattr(p, "custom_request_label", None),
+        "template_id": str(p.template_id) if getattr(p, "template_id", None) else None,
         "sort_index": p.sort_index,
+        "category_id": str(p.category_id) if p.category_id else None,
         "category": (
             {
                 "id": str(cat.id),
@@ -313,6 +421,192 @@ def serialize_catalog_product(p: MetalsCatalogProduct, *, include_unpublished: b
             else None
         ),
     }
+    if include_unpublished:
+        data["published_at"] = p.published_at.isoformat() if getattr(p, "published_at", None) else None
+        data["archived_at"] = p.archived_at.isoformat() if getattr(p, "archived_at", None) else None
+        data["created_at"] = p.created_at.isoformat() if p.created_at else None
+        data["updated_at"] = p.updated_at.isoformat() if p.updated_at else None
+    return data
+
+
+def unique_catalog_slug(db: Session, base: str, *, exclude_id: Optional[uuid.UUID] = None) -> str:
+    raw = slugify(base or "") or "product"
+    candidate = raw[:150]
+    n = 2
+    while True:
+        q = db.query(MetalsCatalogProduct).filter(MetalsCatalogProduct.slug == candidate)
+        if exclude_id is not None:
+            q = q.filter(MetalsCatalogProduct.id != exclude_id)
+        if not q.first():
+            return candidate
+        suffix = f"-{n}"
+        candidate = f"{raw[: 150 - len(suffix)]}{suffix}"
+        n += 1
+
+
+def store_catalog_image(
+    *,
+    content: bytes,
+    content_type: str,
+    original_name: str,
+    created_by: Optional[uuid.UUID],
+    db: Session,
+) -> FileObject:
+    storage = get_storage()
+    today = utcnow().strftime("%Y-%m-%d")
+    year = utcnow().strftime("%Y")
+    safe_name = slugify(os.path.splitext(original_name)[0]) or "product"
+    ext = os.path.splitext(original_name)[1].lower()
+    if ext == ".jpeg":
+        ext = ".jpg"
+    if ext not in {".jpg", ".png", ".webp", ".gif"}:
+        if "png" in (content_type or ""):
+            ext = ".png"
+        else:
+            ext = ".jpg"
+    key = unique_upload_key(f"/org/{year}/metals-catalog/{today}_{safe_name}{ext}")
+    try:
+        storage.copy_in(io.BytesIO(content), key)
+    except Exception as e:
+        logger.exception("Failed to store metals catalog image")
+        raise HTTPException(status_code=500, detail=f"Failed to store image: {e}") from e
+
+    if isinstance(storage, LocalStorageProvider):
+        provider = "local"
+        container = "local"
+    elif isinstance(storage, BlobStorageProvider):
+        provider = "blob"
+        container = settings.azure_blob_container or ""
+    else:
+        provider = getattr(storage, "provider", "blob")
+        container = settings.azure_blob_container or "local"
+
+    fo = FileObject(
+        provider=provider,
+        container=container,
+        key=key,
+        size_bytes=len(content),
+        content_type=content_type or "image/jpeg",
+        checksum_sha256="na",
+        created_by=created_by,
+        source_ref="metals-catalog",
+        tags={"original_name": original_name, "scope": "metals-catalog"},
+    )
+    db.add(fo)
+    db.flush()
+    return fo
+
+
+CATALOG_MEDIA_ALLOWED_EXTS = {
+    "photo": {".jpg", ".jpeg", ".png", ".webp", ".gif"},
+    "section_drawing": {".jpg", ".jpeg", ".png", ".webp", ".svg", ".pdf"},
+    "technical_pdf": {".pdf"},
+    "cad_file": {".dwg", ".dxf", ".step", ".stp", ".pdf"},
+    "swatch": {".jpg", ".jpeg", ".png", ".webp"},
+}
+MAX_CATALOG_MEDIA_BYTES = 15 * 1024 * 1024
+
+
+def store_catalog_media_file(
+    *,
+    content: bytes,
+    content_type: str,
+    original_name: str,
+    media_kind: str,
+    created_by: Optional[uuid.UUID],
+    db: Session,
+) -> FileObject:
+    """Validate and store a catalog media/document/swatch file under /org/{year}/metals-catalog/."""
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(content) > MAX_CATALOG_MEDIA_BYTES:
+        raise HTTPException(status_code=400, detail="File exceeds 15 MB limit")
+
+    allowed_exts = CATALOG_MEDIA_ALLOWED_EXTS.get(media_kind)
+    if not allowed_exts:
+        raise HTTPException(status_code=400, detail=f"Invalid media_kind: {media_kind}")
+
+    ext = os.path.splitext(original_name or "")[1].lower()
+    if ext not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File extension '{ext or '(none)'}' is not allowed for {media_kind}. Allowed: {', '.join(sorted(allowed_exts))}",
+        )
+
+    # Basic magic-byte validation for PDFs
+    if ext == ".pdf" and not content.lstrip()[:5].startswith(b"%PDF-"):
+        raise HTTPException(status_code=400, detail="Invalid PDF file header")
+
+    if ext == ".jpeg":
+        ext = ".jpg"
+
+    storage = get_storage()
+    today = utcnow().strftime("%Y-%m-%d")
+    year = utcnow().strftime("%Y")
+    safe_name = slugify(os.path.splitext(original_name or "file")[0]) or media_kind
+    key = unique_upload_key(f"/org/{year}/metals-catalog/{media_kind}/{today}_{safe_name}{ext}")
+    try:
+        storage.copy_in(io.BytesIO(content), key)
+    except Exception as e:
+        logger.exception("Failed to store metals catalog media file")
+        raise HTTPException(status_code=500, detail=f"Failed to store media file: {e}") from e
+
+    if isinstance(storage, LocalStorageProvider):
+        provider = "local"
+        container = "local"
+    elif isinstance(storage, BlobStorageProvider):
+        provider = "blob"
+        container = settings.azure_blob_container or ""
+    else:
+        provider = getattr(storage, "provider", "blob")
+        container = settings.azure_blob_container or "local"
+
+    fo = FileObject(
+        provider=provider,
+        container=container,
+        key=key,
+        size_bytes=len(content),
+        content_type=content_type or "application/octet-stream",
+        checksum_sha256=hashlib.sha256(content).hexdigest(),
+        created_by=created_by,
+        source_ref="metals-catalog",
+        tags={"original_name": original_name, "scope": "metals-catalog", "media_kind": media_kind},
+    )
+    db.add(fo)
+    db.flush()
+    return fo
+
+
+def decode_image_data_url(raw: str) -> tuple[bytes, str, str]:
+    """Parse a data:image/...;base64,... URL into bytes, content_type, filename."""
+    s = (raw or "").strip()
+    if not s.startswith("data:"):
+        raise HTTPException(status_code=400, detail="image_base64 must be a data URL")
+    try:
+        header, b64 = s.split(",", 1)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail="Invalid image data URL") from e
+    content_type = "image/jpeg"
+    if ";" in header:
+        meta = header[5:]
+        content_type = meta.split(";", 1)[0].strip() or content_type
+
+    try:
+        content = base64.b64decode(b64, validate=False)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Invalid image base64") from e
+    if not content:
+        raise HTTPException(status_code=400, detail="Image is empty")
+    if len(content) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="File too large (max 25 MB)")
+    ext = ".jpg"
+    if "png" in content_type:
+        ext = ".png"
+    elif "webp" in content_type:
+        ext = ".webp"
+    elif "gif" in content_type:
+        ext = ".gif"
+    return content, content_type, f"product{ext}"
 
 
 def serialize_submission(row: MetalsWebsiteSubmission, *, include_internal: bool = False) -> dict[str, Any]:
@@ -379,6 +673,19 @@ def submission_query(db: Session):
     )
 
 
+QUOTE_IDENTIFIER_MAX_LEN = 50
+
+
+def format_quote_code(seq: int, client_code: Optional[str], year: int) -> str:
+    """Build MKS-<seq>/<client_code>-<year> guaranteed to fit within VARCHAR(50)."""
+    prefix = f"MKS-{seq:05d}/"
+    suffix = f"-{year}"
+    raw_client = (client_code or "00000").strip() or "00000"
+    max_client_len = max(1, QUOTE_IDENTIFIER_MAX_LEN - len(prefix) - len(suffix))
+    safe_client = raw_client[:max_client_len]
+    return f"{prefix}{safe_client}{suffix}"
+
+
 def convert_estimate_to_quote(db: Session, row: MetalsWebsiteSubmission, *, estimator_id: Optional[uuid.UUID]) -> Quote:
     if row.kind != KIND_ESTIMATE:
         raise HTTPException(status_code=400, detail="Only estimates can be converted to quotes")
@@ -397,15 +704,14 @@ def convert_estimate_to_quote(db: Session, row: MetalsWebsiteSubmission, *, esti
     if not client:
         raise HTTPException(status_code=404, detail="Metals client not found")
 
-    # Generate a simple website-sourced code; staff can edit later in quote UI
+    # Generate a website-sourced code that always fits within quotes.code & quotes.order_number (50 chars)
     year = utcnow().year
     seq = db.query(func.count(Quote.id)).filter(Quote.deleted_at.is_(None)).scalar() or 0
     seq += 1
-    client_code = (client.code or "00000").strip() or "00000"
-    code = f"MKS-{seq:05d}/{client_code}-{year}"
+    code = format_quote_code(seq, client.code, year)
     while db.query(Quote).filter(Quote.code == code, Quote.deleted_at.is_(None)).first():
         seq += 1
-        code = f"MKS-{seq:05d}/{client_code}-{year}"
+        code = format_quote_code(seq, client.code, year)
 
     line_notes = []
     for it in row.items or []:

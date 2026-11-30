@@ -1,31 +1,28 @@
 import { Link } from 'react-router-dom';
+import PageHeader from '@/components/PageHeader';
 
 export default function About() {
   return (
     <div>
-      <section className="mk-page-band">
-        <div className="mx-auto max-w-3xl px-4 py-14">
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-metals-gold">Since 1908</p>
-          <h1 className="mt-3 font-display text-4xl font-extrabold tracking-tight md:text-5xl">
-            About Mack Kirk Metals
-          </h1>
-          <p className="mt-3 text-white/70">
-            The metal-forming division of Mack Kirk — shop quality, field-ready practicality.
-          </p>
-        </div>
-      </section>
+      <PageHeader
+        eyebrow="Since 1908"
+        title="About Mack Kirk Metals"
+        description="The metal-forming division of Mack Kirk — shop quality, field-ready practicality."
+        container="narrow"
+      />
 
-      <div className="mx-auto max-w-3xl space-y-6 px-4 py-14 text-metals-steel/85 leading-relaxed">
+      <div className="mk-container-narrow space-y-6 py-14 leading-relaxed text-metals-steel/85">
         <p>
-          Mack Kirk Metals is the fabrication arm of Mack Kirk, built for BC contractors who need custom
-          flashings, panels, and trims formed to the job — not pulled off a shelf. From our Langley
-          shop we brake complex profiles, roll-form roof and wall panels, and supply the accessories
-          that make installs clean and warrantable.
+          Mack Kirk Metals is the fabrication arm of Mack Kirk, built for BC contractors who need
+          custom flashings, panels, and trims formed to the job — not pulled off a shelf. From our
+          Langley shop we brake complex profiles, roll-form roof and wall panels, and supply the
+          accessories that make installs clean and warrantable.
         </p>
         <p>
           Rooted in a company that has served British Columbia since 1908, we combine in-house brake
-          forming, roll forming, and specialty fabrication under one roof. Whether you need supply-only
-          with delivery or coordination with Mack Kirk field crews, the same shop standards apply.
+          forming, roll forming, and specialty fabrication under one roof. Whether you need
+          supply-only with delivery or coordination with Mack Kirk field crews, the same shop
+          standards apply.
         </p>
         <p>
           This website connects your estimate and order requests directly into our operations hub, so
@@ -41,7 +38,7 @@ export default function About() {
           </p>
         </div>
         <Link to="/quote" className="mk-btn-primary">
-          Free estimate
+          Request a Quote
         </Link>
       </div>
     </div>

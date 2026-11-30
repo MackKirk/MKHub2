@@ -1,18 +1,16 @@
 import { Link } from 'react-router-dom';
+import PageHeader from '@/components/PageHeader';
 
 export default function Terms() {
   return (
     <div>
-      <section className="mk-page-band">
-        <div className="mx-auto max-w-3xl px-4 py-14">
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-white/50">Legal</p>
-          <h1 className="mt-3 font-display text-4xl font-extrabold tracking-tight md:text-5xl">
-            Terms of use
-          </h1>
-          <p className="mt-3 text-white/70">Mack Kirk Metals customer website and account.</p>
-        </div>
-      </section>
-      <div className="mx-auto max-w-3xl space-y-5 px-4 py-14 text-sm leading-relaxed text-metals-steel/85">
+      <PageHeader
+        container="narrow"
+        eyebrow="Legal"
+        title="Terms of use"
+        description="Mack Kirk Metals customer website and account."
+      />
+      <div className="mk-container-narrow space-y-5 py-14 text-sm leading-relaxed text-metals-steel/85">
         <p>
           By creating an account or submitting an estimate or order through this website, you agree to
           use the service for legitimate business purposes related to custom metal forming, flashings,

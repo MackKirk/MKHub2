@@ -6,10 +6,13 @@ export default {
       colors: {
         metals: {
           ink: '#1c1e22',
+          charcoal: '#25272a',
           steel: '#2a2d31',
           mist: '#e4e6e9',
+          fog: '#f5f6f8',
           paper: '#f0f1f3',
           accent: '#d11616',
+          red: '#d11616',
           accentDark: '#a90f0f',
           gold: '#d4af37',
         },
@@ -19,7 +22,7 @@ export default {
         sans: ['"Open Sans"', 'ui-sans-serif', 'system-ui'],
       },
       borderRadius: {
-        sm: '2px',
+        sm: '4px',
       },
       keyframes: {
         mkFadeUp: {
@@ -29,6 +32,9 @@ export default {
       },
       animation: {
         mkFadeUp: 'mkFadeUp 0.45s ease-out forwards',
+      },
+      transitionDuration: {
+        200: '200ms',
       },
     },
   },

@@ -745,6 +745,34 @@ export default function AppShell({ children }: PropsWithChildren){
       ]
     },
     {
+      id: 'our-products',
+      label: 'Our Products',
+      icon: <IconBox />,
+      items: [
+        {
+          id: 'metals-products',
+          label: 'All Products',
+          path: '/metals/products',
+          icon: <IconBox />,
+          requiredPermission: 'metals:catalog:read',
+        },
+        {
+          id: 'metals-product-categories',
+          label: 'Categories',
+          path: '/metals/products/categories',
+          icon: <IconBox />,
+          requiredPermission: 'metals:catalog:read',
+        },
+        {
+          id: 'metals-catalog-settings',
+          label: 'Catalog Libraries',
+          path: '/metals/products/settings',
+          icon: <IconBox />,
+          requiredPermission: 'metals:catalog:read',
+        },
+      ],
+    },
+    {
       id: 'sales',
       label: 'Quotations',
       icon: <IconSales />,
@@ -1632,6 +1660,15 @@ export default function AppShell({ children }: PropsWithChildren){
                         } else if (item.id === 'home') {
                           const open = new URLSearchParams(location.search).get('open');
                           isItemActive = location.pathname === '/home' && !open;
+                        } else if (item.id === 'metals-products') {
+                          const isSiblingSection =
+                            location.pathname === '/metals/products/categories' ||
+                            location.pathname.startsWith('/metals/products/categories/') ||
+                            location.pathname === '/metals/products/settings' ||
+                            location.pathname.startsWith('/metals/products/settings/');
+                          isItemActive =
+                            !isSiblingSection &&
+                            (location.pathname === item.path || location.pathname.startsWith(item.path + '/'));
                         } else {
                           isItemActive = location.pathname === item.path || location.pathname.startsWith(item.path + '/');
                         }
@@ -1706,9 +1743,9 @@ export default function AppShell({ children }: PropsWithChildren){
 
                         const leafLinkActive = (navActive: boolean) => {
                           if (item.id === 'my-training') return pathnameIsLearnerTraining(location.pathname);
-                          // Query-param destinations (and Home) use custom active matching — NavLink
-                          // would otherwise mark every /home?* link active on /home.
-                          if (item.path.includes('?') || item.id === 'home') return isItemActive;
+                          // Query-param destinations (and Home / Metals Products) use custom active matching — NavLink
+                          // would otherwise mark sibling sub-routes active.
+                          if (item.path.includes('?') || item.id === 'home' || item.id === 'metals-products') return isItemActive;
                           return isItemActive || navActive;
                         };
 

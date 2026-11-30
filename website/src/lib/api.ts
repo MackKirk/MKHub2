@@ -113,6 +113,42 @@ export async function apiForm<T = unknown>(path: string, form: FormData, retry =
   return data as T;
 }
 
+export async function apiBlob(path: string, retry = true): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(path, { method: 'GET', headers });
+  if (res.status === 401 && retry) {
+    const ok = await tryRefresh();
+    if (ok) return apiBlob(path, false);
+    clearTokens();
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let data: unknown = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text;
+    }
+    throw new ApiError(res.status, detailMessage(data, res.statusText || 'Download failed'), data);
+  }
+  return res.blob();
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string) {
+  const safeName = (filename || 'attachment').replace(/[/\\?%*:|"<>]/g, '_').trim() || 'attachment';
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = safeName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
 export async function logout() {
   const rt = localStorage.getItem(REFRESH_KEY);
   const access = getToken();
@@ -132,14 +168,32 @@ export async function logout() {
   clearTokens();
 }
 
+export type CatalogPublicMedia = {
+  id: string;
+  media_kind: 'photo' | 'section_drawing' | 'technical_pdf' | 'cad_file' | string;
+  title?: string | null;
+  alt_text?: string | null;
+  is_primary?: boolean;
+  url: string;
+};
+
 export type CatalogProduct = {
   id: string;
+  sku?: string | null;
   slug: string;
   name: string;
   short_description?: string | null;
   description?: string | null;
   specs?: Record<string, unknown>;
   image_url?: string | null;
+  sales_mode?: 'quote_only' | 'standard_fixed' | 'configurable' | string;
+  lifecycle_status?: 'draft' | 'active' | 'archived' | string;
+  is_online_purchasable?: boolean;
+  availability_status?: string | null;
+  lead_time_note?: string | null;
+  canonical_slug?: string;
+  redirected_from_slug?: string;
+  media?: CatalogPublicMedia[];
   category?: { id: string; slug: string; name: string } | null;
 };
 
@@ -147,6 +201,16 @@ export type CatalogResponse = {
   categories: { id: string; slug: string; name: string; description?: string | null }[];
   items: CatalogProduct[];
   total: number;
+};
+
+export type PortalProfile = {
+  id: string;
+  email: string;
+  name?: string | null;
+  full_name?: string | null;
+  company_name?: string | null;
+  phone?: string | null;
+  email_verified?: boolean;
 };
 
 export type Submission = {
@@ -157,9 +221,16 @@ export type Submission = {
   status_label: string;
   contact_name: string;
   contact_email: string;
+  contact_phone?: string | null;
   company_name?: string | null;
+  customer_type?: string | null;
+  project_po?: string | null;
+  delivery_method?: string | null;
+  delivery_address?: string | null;
+  notification_prefs?: { email?: boolean; sms?: boolean } | null;
   notes?: string | null;
   created_at?: string | null;
+  confirmation_email_status?: 'queued' | 'skipped' | 'sent' | 'failed';
   items: {
     id: string;
     description: string;
