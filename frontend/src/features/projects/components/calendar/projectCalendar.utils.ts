@@ -95,6 +95,31 @@ export function formatShiftTimeRange(
   return start || end || '';
 }
 
+/** Format ISO dates as "Sep 10 – Sep 20" (year added when needed). */
+export function formatScheduleDateRange(
+  startIso?: string | null,
+  endIso?: string | null,
+): string | null {
+  if (!startIso || !endIso) return null;
+  const start = new Date(`${startIso}T12:00:00`);
+  const end = new Date(`${endIso}T12:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null;
+
+  const sameYear = start.getFullYear() === end.getFullYear();
+  const thisYear = new Date().getFullYear();
+  const showYear = !sameYear || start.getFullYear() !== thisYear;
+  const dayOpts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+  const startLabel = start.toLocaleDateString(
+    'en-US',
+    showYear && !sameYear ? { ...dayOpts, year: 'numeric' } : dayOpts,
+  );
+  const endLabel = end.toLocaleDateString(
+    'en-US',
+    showYear ? { ...dayOpts, year: 'numeric' } : dayOpts,
+  );
+  return `${startLabel} – ${endLabel}`;
+}
+
 export function normalizeDivisionHex(value?: string | null): string | null {
   const raw = String(value || '').trim().toLowerCase();
   if (!raw) return null;
@@ -228,6 +253,21 @@ export function statusChipStyle(
     backgroundColor: hex,
     borderColor: mixWithWhite(darkenHex(hex, 0.18), 0.35),
     color: darkenHex(hex, 0.58),
+  };
+}
+
+/**
+ * Soft modal panel from the same status hex as calendar chips.
+ * Status fills are already light (*-100); nudge toward *-50 so the chip still reads on top.
+ */
+export function statusHeroStyle(
+  color?: string | null,
+  statusLabel?: string | null,
+): CSSProperties {
+  const hex = resolveStatusColor(color, statusLabel);
+  return {
+    backgroundColor: mixWithWhite(hex, 0.4),
+    borderColor: mixWithWhite(darkenHex(hex, 0.12), 0.5),
   };
 }
 

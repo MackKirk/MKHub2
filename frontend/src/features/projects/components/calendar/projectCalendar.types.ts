@@ -38,6 +38,10 @@ export type ProjectCalendarDayEntry = {
   client_display_name?: string | null;
   address?: string | null;
   appearance: ProjectCalendarAppearance;
+  /** ISO date (YYYY-MM-DD) — project Start / active range start. */
+  schedule_start?: string | null;
+  /** ISO date (YYYY-MM-DD) — project ETA / active range end. */
+  schedule_end?: string | null;
   divisions: ProjectCalendarDivision[];
   primary_division?: ProjectCalendarDivision | null;
   estimators: ProjectCalendarPerson[];

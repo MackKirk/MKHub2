@@ -59,7 +59,6 @@ import QuoteNew from './pages/QuoteNew';
 import QuoteDetail from './pages/QuoteDetail';
 import MetalsWebsiteInbox from './pages/MetalsWebsiteInbox';
 import MetalsProducts from './pages/MetalsProducts';
-import MetalsProductEditor from './pages/MetalsProductEditor';
 import MetalsCatalogCategories from './pages/MetalsCatalogCategories';
 import MetalsCatalogSettings from './pages/MetalsCatalogSettings';
 import SiteDetail from './pages/SiteDetail';
@@ -244,10 +243,10 @@ export default function App(){
           <Route path="/metals/website" element={shell(<MetalsWebsiteInbox/>)} />
           <Route path="/metals/website/:id" element={shell(<MetalsWebsiteInbox/>)} />
           <Route path="/metals/products" element={shell(<MetalsProducts/>)} />
-          <Route path="/metals/products/new" element={shell(<MetalsProductEditor/>)} />
+          <Route path="/metals/products/new" element={shell(<MetalsProducts/>)} />
           <Route path="/metals/products/categories" element={shell(<MetalsCatalogCategories/>)} />
           <Route path="/metals/products/settings" element={shell(<MetalsCatalogSettings/>)} />
-          <Route path="/metals/products/:id" element={shell(<MetalsProductEditor/>)} />
+          <Route path="/metals/products/:id" element={shell(<MetalsProducts/>)} />
           <Route path="/inventory" element={shell(<Inventory/>)} />
           <Route path="/inventory/suppliers" element={shell(<InventorySuppliers/>)} />
           <Route path="/inventory/products" element={shell(<InventoryProducts/>)} />

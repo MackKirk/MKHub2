@@ -1,4 +1,4 @@
-import { AppBadge, AppTooltip, AppUserAvatar, uiCx, uiTypography } from '@/components/ui';
+import { AppTooltip, AppUserAvatar, uiCx, uiTypography } from '@/components/ui';
 import type { ProjectCalendarDayEntry } from './projectCalendar.types';
 import {
   aggregateShiftAck,
@@ -126,9 +126,6 @@ export function ProjectCalendarProjectChip({ entry, compact = false, onOpen }: P
       {isDense ? (
         <div className="flex min-w-0 items-center gap-0.5">
           <span className="min-w-0 flex-1 truncate font-semibold">{denseLabel}</span>
-          {entry.appearance === 'shift_only' ? (
-            <span className="shrink-0 text-[8px] font-semibold uppercase opacity-70">out</span>
-          ) : null}
           {entry.shift_count > 0 ? (
             <span className="shrink-0 tabular-nums opacity-70">{entry.shift_count}</span>
           ) : null}
@@ -137,16 +134,9 @@ export function ProjectCalendarProjectChip({ entry, compact = false, onOpen }: P
         <>
           <div className="flex min-w-0 items-start gap-1.5">
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1">
-                {entry.code ? (
-                  <span className="font-semibold leading-snug">{entry.code}</span>
-                ) : null}
-                {entry.appearance === 'shift_only' ? (
-                  <AppBadge variant="warning" className="!px-1 !py-0 !text-[8px] uppercase">
-                    Outside dates
-                  </AppBadge>
-                ) : null}
-              </div>
+              {entry.code ? (
+                <span className="font-semibold leading-snug">{entry.code}</span>
+              ) : null}
               <span className={uiCx('block line-clamp-2 font-semibold leading-snug', isCompact && 'line-clamp-1')}>
                 {entry.name}
               </span>

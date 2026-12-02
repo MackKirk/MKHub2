@@ -1,35 +1,17 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import toast from 'react-hot-toast';
-import {
-  Archive,
-  Copy,
-  Edit3,
-  Globe,
-  Package,
-  RotateCcw,
-  Search,
-  SlidersHorizontal,
-  X,
-} from 'lucide-react';
+import { Package, Search, SlidersHorizontal, X } from 'lucide-react';
 import LoadingOverlay from '@/components/LoadingOverlay';
-import { useConfirm } from '@/components/ConfirmProvider';
 import { api, withFileAccessToken } from '@/lib/api';
 import { evaluatePermission } from '@/lib/permissionAccess';
 import { isAdminRole } from '@/lib/projectLinePermissionKeys';
-import {
-  METALS_CATALOG_PUBLISH,
-  METALS_CATALOG_READ,
-  METALS_CATALOG_WRITE,
-} from '@/lib/productScope';
+import { METALS_CATALOG_READ, METALS_CATALOG_WRITE } from '@/lib/productScope';
 import {
   type CatalogCategory,
   type CatalogProduct,
-  type SalesMode,
   lifecycleLabel,
   salesModeLabel,
-  slugifyClient,
 } from '@/lib/metalsCatalogTypes';
 import {
   AppBadge,
@@ -41,7 +23,6 @@ import {
   AppListCreateItem,
   AppPageHeader,
   AppSelect,
-  AppTextarea,
   uiBorders,
   uiCx,
   uiLayout,
@@ -50,6 +31,7 @@ import {
   uiSpacing,
   uiTypography,
 } from '@/components/ui';
+import { MetalsProductEditorModal } from './MetalsProductEditor';
 
 type ListResponse = { items: CatalogProduct[]; total: number };
 type CategoriesResponse = { items: CatalogCategory[]; total: number };
@@ -64,14 +46,14 @@ const LIFECYCLE_LABELS: Record<string, string> = {
 
 export default function MetalsProducts() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { id: routeProductId } = useParams<{ id?: string }>();
   const qc = useQueryClient();
-  const confirm = useConfirm();
 
   const [search, setSearch] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [salesModeFilter, setSalesModeFilter] = useState('all');
   const [lifecycleFilter, setLifecycleFilter] = useState('active_and_draft');
-  const [busyId, setBusyId] = useState<string | null>(null);
 
   // Filters Modal state
   const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
@@ -79,19 +61,20 @@ export default function MetalsProducts() {
   const [draftSalesMode, setDraftSalesMode] = useState('all');
   const [draftLifecycle, setDraftLifecycle] = useState('active_and_draft');
 
-  // Quick Create Modal state
-  const [createOpen, setCreateOpen] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newSku, setNewSku] = useState('');
-  const [newSlug, setNewSlug] = useState('');
-  const [newSlugTouched, setNewSlugTouched] = useState(false);
-  const [newCategoryId, setNewCategoryId] = useState('');
-  const [newSalesMode, setNewSalesMode] = useState<SalesMode>('quote_only');
-  const [newShortDesc, setNewShortDesc] = useState('');
-  const [creating, setCreating] = useState(false);
+  // Unified Product Editor Modal state (create & configure in one modal)
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorProductId, setEditorProductId] = useState<string | null>(null);
 
-  // Quick Preview Modal state
-  const [previewProduct, setPreviewProduct] = useState<CatalogProduct | null>(null);
+  // Sync deep-link routes (/metals/products/new and /metals/products/:id) into the modal
+  useEffect(() => {
+    if (location.pathname === '/metals/products/new') {
+      setEditorProductId(null);
+      setEditorOpen(true);
+    } else if (routeProductId) {
+      setEditorProductId(routeProductId);
+      setEditorOpen(true);
+    }
+  }, [location.pathname, routeProductId]);
 
   const { data: me } = useQuery({
     queryKey: ['me'],
@@ -110,10 +93,6 @@ export default function MetalsProducts() {
   );
   const canWrite = useMemo(
     () => evaluatePermission(METALS_CATALOG_WRITE, permsSet, isAdmin),
-    [isAdmin, permsSet]
-  );
-  const canPublish = useMemo(
-    () => evaluatePermission(METALS_CATALOG_PUBLISH, permsSet, isAdmin),
     [isAdmin, permsSet]
   );
 
@@ -197,10 +176,6 @@ export default function MetalsProducts() {
 
   const hasActiveFilters = Boolean(search.trim()) || activeFilterChips.length > 0;
 
-  async function refresh() {
-    await qc.invalidateQueries({ queryKey: ['metals-catalog-products'] });
-  }
-
   function openFilterModal() {
     setDraftCategoryId(categoryId);
     setDraftSalesMode(salesModeFilter);
@@ -223,104 +198,20 @@ export default function MetalsProducts() {
   }
 
   function openCreateModal() {
-    setNewName('');
-    setNewSku('');
-    setNewSlug('');
-    setNewSlugTouched(false);
-    setNewCategoryId(categories[0]?.id || '');
-    setNewSalesMode('quote_only');
-    setNewShortDesc('');
-    setCreateOpen(true);
+    setEditorProductId(null);
+    setEditorOpen(true);
   }
 
-  async function handleQuickCreate(openEditorAfter: boolean) {
-    if (!newName.trim()) {
-      toast.error('Product name is required');
-      return;
-    }
-    const finalSlug = (newSlug.trim() || slugifyClient(newName)).trim();
-    if (!finalSlug) {
-      toast.error('Valid slug is required');
-      return;
-    }
-    setCreating(true);
-    try {
-      const created = await api<CatalogProduct>('POST', '/metals/catalog/products', {
-        name: newName.trim(),
-        sku: newSku.trim() || null,
-        slug: finalSlug,
-        category_id: newCategoryId || null,
-        sales_mode: newSalesMode,
-        short_description: newShortDesc.trim() || null,
-      });
-      toast.success('Product draft created');
-      setCreateOpen(false);
-      await refresh();
-      if (openEditorAfter && created?.id) {
-        navigate(`/metals/products/${created.id}`);
-      }
-    } catch (e: any) {
-      toast.error(e?.message || 'Failed to create product');
-    } finally {
-      setCreating(false);
-    }
+  function openEditModal(productId: string) {
+    setEditorProductId(productId);
+    setEditorOpen(true);
   }
 
-  async function handleDuplicate(p: CatalogProduct) {
-    setBusyId(p.id);
-    try {
-      const res = await api<CatalogProduct>('POST', `/metals/catalog/products/${p.id}/duplicate`);
-      toast.success(`Duplicated as "${res.name}" (Draft)`);
-      setPreviewProduct(null);
-      await refresh();
-      navigate(`/metals/products/${res.id}`);
-    } catch (e: any) {
-      toast.error(e?.message || 'Failed to duplicate product');
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function handleTogglePublish(p: CatalogProduct) {
-    setBusyId(p.id);
-    try {
-      const updated = await api<CatalogProduct>(
-        'POST',
-        `/metals/catalog/products/${p.id}/${p.is_published ? 'unpublish' : 'publish'}`
-      );
-      toast.success(p.is_published ? 'Product unpublished' : 'Product published to website');
-      setPreviewProduct(updated);
-      await refresh();
-    } catch (e: any) {
-      toast.error(e?.message || 'Failed to change publish state');
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function handleArchiveRestore(p: CatalogProduct) {
-    const isArchived = p.lifecycle_status === 'archived';
-    const ok = await confirm({
-      title: isArchived ? 'Restore archived product?' : 'Archive product?',
-      message: isArchived
-        ? `"${p.name}" will be restored as an unpublished Draft.`
-        : `"${p.name}" will be hidden from the public catalog and marked Archived. Existing quotes/orders are preserved.`,
-      confirmText: isArchived ? 'Restore' : 'Archive',
-    });
-    if (!ok) return;
-    setBusyId(p.id);
-    try {
-      const updated = await api<CatalogProduct>(
-        'POST',
-        `/metals/catalog/products/${p.id}/${isArchived ? 'restore' : 'archive'}`
-      );
-      toast.success(isArchived ? 'Product restored to Draft' : 'Product archived safely');
-      setPreviewProduct(isArchived ? updated : null);
-      await refresh();
-    } catch (e: any) {
-      toast.error(e?.message || 'Failed to update archive status');
-    } finally {
-      setBusyId(null);
+  function handleCloseEditor() {
+    setEditorOpen(false);
+    setEditorProductId(null);
+    if (location.pathname !== '/metals/products') {
+      navigate('/metals/products', { replace: true });
     }
   }
 
@@ -367,7 +258,7 @@ export default function MetalsProducts() {
         <div className={uiCx(uiLayout.actionsRow, 'flex-wrap items-stretch gap-3')}>
           <div className="min-w-0 flex-1">
             <AppInput
-              placeholder="Search by product name, SKU, or slug..."
+              placeholder="Search products..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               leftIcon={<Search className="h-4 w-4" />}
@@ -384,12 +275,7 @@ export default function MetalsProducts() {
             Filters{activeFilterChips.length > 0 ? ` (${activeFilterChips.length})` : ''}
           </AppButton>
           {hasActiveFilters && (
-            <AppButton
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={clearAllFilters}
-            >
+            <AppButton type="button" variant="ghost" size="sm" onClick={clearAllFilters}>
               Clear Filters
             </AppButton>
           )}
@@ -456,7 +342,7 @@ export default function MetalsProducts() {
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setPreviewProduct(p)}
+                    onClick={() => openEditModal(p.id)}
                     className={uiCx(
                       uiBorders.subtle,
                       uiRadius.control,
@@ -487,13 +373,8 @@ export default function MetalsProducts() {
                       {p.name}
                     </div>
                     {p.category?.name && (
-                      <div className={uiCx(uiTypography.helper, 'mb-1 truncate text-xs')}>
+                      <div className={uiCx(uiTypography.helper, 'mb-2 truncate text-xs')}>
                         {p.category.name}
-                      </div>
-                    )}
-                    {p.sku && (
-                      <div className="text-[11px] font-mono text-gray-500 mb-2 truncate">
-                        SKU: {p.sku}
                       </div>
                     )}
 
@@ -598,264 +479,15 @@ export default function MetalsProducts() {
         </AppFormModal>
       )}
 
-      {/* Quick Create Product Modal */}
-      {createOpen && (
-        <AppFormModal
-          open={createOpen}
-          title="New Catalog Product"
-          onClose={() => setCreateOpen(false)}
-          footer={
-            <div className="flex flex-wrap justify-end gap-2">
-              <AppButton variant="secondary" size="sm" onClick={() => setCreateOpen(false)}>
-                Cancel
-              </AppButton>
-              <AppButton
-                variant="secondary"
-                size="sm"
-                disabled={creating}
-                onClick={() => handleQuickCreate(false)}
-              >
-                {creating ? 'Creating...' : 'Create Draft'}
-              </AppButton>
-              <AppButton
-                variant="primary"
-                size="sm"
-                disabled={creating}
-                onClick={() => handleQuickCreate(true)}
-              >
-                {creating ? 'Creating...' : 'Create & Configure'}
-              </AppButton>
-            </div>
-          }
-        >
-          <div className="space-y-3">
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Product Name *
-              </label>
-              <AppInput
-                value={newName}
-                onChange={(e) => {
-                  setNewName(e.target.value);
-                  if (!newSlugTouched) setNewSlug(slugifyClient(e.target.value));
-                }}
-                placeholder="e.g. Custom Drip Edge Flashing"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">SKU</label>
-                <AppInput
-                  value={newSku}
-                  onChange={(e) => setNewSku(e.target.value)}
-                  placeholder="Optional SKU"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">URL Slug *</label>
-                <AppInput
-                  value={newSlug}
-                  onChange={(e) => {
-                    setNewSlugTouched(true);
-                    setNewSlug(e.target.value);
-                  }}
-                  placeholder="auto-generated"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Category</label>
-                <AppSelect
-                  value={newCategoryId}
-                  onChange={(e) => setNewCategoryId(e.target.value)}
-                  options={[
-                    { value: '', label: 'Uncategorized' },
-                    ...categories.map((c) => ({ value: c.id, label: c.name })),
-                  ]}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Sales Mode</label>
-                <AppSelect
-                  value={newSalesMode}
-                  onChange={(e) => setNewSalesMode(e.target.value as SalesMode)}
-                  options={[
-                    { value: 'quote_only', label: 'Quote Only' },
-                    { value: 'standard_fixed', label: 'Standard Fixed' },
-                    { value: 'configurable', label: 'Configurable' },
-                  ]}
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Short Description
-              </label>
-              <AppTextarea
-                rows={3}
-                value={newShortDesc}
-                onChange={(e) => setNewShortDesc(e.target.value)}
-                placeholder="Brief summary shown on catalog cards..."
-              />
-            </div>
-          </div>
-        </AppFormModal>
-      )}
-
-      {/* Quick Preview Modal */}
-      {previewProduct && (
-        <AppFormModal
-          open={Boolean(previewProduct)}
-          title={previewProduct.name}
-          onClose={() => setPreviewProduct(null)}
-          footer={
-            <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {canPublish && previewProduct.lifecycle_status !== 'archived' && (
-                  <AppButton
-                    variant="secondary"
-                    size="sm"
-                    disabled={busyId === previewProduct.id}
-                    onClick={() => handleTogglePublish(previewProduct)}
-                  >
-                    <Globe className="w-3.5 h-3.5 mr-1" />
-                    {previewProduct.is_published ? 'Unpublish' : 'Publish'}
-                  </AppButton>
-                )}
-                {canWrite && (
-                  <>
-                    <AppButton
-                      variant="secondary"
-                      size="sm"
-                      disabled={busyId === previewProduct.id}
-                      onClick={() => handleDuplicate(previewProduct)}
-                    >
-                      <Copy className="w-3.5 h-3.5 mr-1" />
-                      Duplicate
-                    </AppButton>
-                    <AppButton
-                      variant="ghost"
-                      size="sm"
-                      disabled={busyId === previewProduct.id}
-                      onClick={() => handleArchiveRestore(previewProduct)}
-                    >
-                      {previewProduct.lifecycle_status === 'archived' ? (
-                        <>
-                          <RotateCcw className="w-3.5 h-3.5 mr-1 text-blue-600" />
-                          Restore
-                        </>
-                      ) : (
-                        <>
-                          <Archive className="w-3.5 h-3.5 mr-1 text-gray-500" />
-                          Archive
-                        </>
-                      )}
-                    </AppButton>
-                  </>
-                )}
-              </div>
-              <AppButton
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  const targetId = previewProduct.id;
-                  setPreviewProduct(null);
-                  navigate(`/metals/products/${targetId}`);
-                }}
-              >
-                <Edit3 className="w-3.5 h-3.5 mr-1.5" />
-                Configure Full Product
-              </AppButton>
-            </div>
-          }
-        >
-          <div className="space-y-4">
-            <div className="h-44 w-full rounded-lg border border-gray-200 bg-gray-50 flex items-center justify-center overflow-hidden p-2">
-              {previewProduct.image_url ? (
-                <img
-                  src={withFileAccessToken(previewProduct.image_url)}
-                  alt={previewProduct.name}
-                  className="max-h-full max-w-full object-contain"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).src =
-                      '/ui/assets/image placeholders/no_image.png';
-                  }}
-                />
-              ) : (
-                <img
-                  src="/ui/assets/image placeholders/no_image.png"
-                  alt="No image"
-                  className="max-h-full max-w-full object-contain opacity-75"
-                />
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <AppBadge
-                variant={
-                  previewProduct.lifecycle_status === 'archived'
-                    ? 'neutral'
-                    : previewProduct.is_published
-                      ? 'success'
-                      : 'warning'
-                }
-              >
-                {lifecycleLabel(previewProduct.lifecycle_status, previewProduct.is_published)}
-              </AppBadge>
-              <AppBadge
-                variant={
-                  previewProduct.sales_mode === 'configurable'
-                    ? 'info'
-                    : previewProduct.sales_mode === 'standard_fixed'
-                      ? 'neutral'
-                      : 'warning'
-                }
-              >
-                {salesModeLabel(previewProduct.sales_mode)}
-              </AppBadge>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div>
-                <div className="text-[11px] uppercase tracking-wider text-gray-500 font-semibold">
-                  Category
-                </div>
-                <div className="text-gray-900 mt-0.5">
-                  {previewProduct.category?.name || 'Uncategorized'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] uppercase tracking-wider text-gray-500 font-semibold">
-                  SKU
-                </div>
-                <div className="text-gray-900 font-mono mt-0.5">
-                  {previewProduct.sku || '—'}
-                </div>
-              </div>
-              <div className="col-span-2">
-                <div className="text-[11px] uppercase tracking-wider text-gray-500 font-semibold">
-                  URL Slug
-                </div>
-                <div className="text-gray-700 font-mono text-xs mt-0.5">
-                  /{previewProduct.slug}
-                </div>
-              </div>
-            </div>
-
-            {previewProduct.short_description && (
-              <div>
-                <div className="text-[11px] uppercase tracking-wider text-gray-500 font-semibold mb-1">
-                  Summary
-                </div>
-                <p className="text-sm text-gray-700 leading-relaxed">
-                  {previewProduct.short_description}
-                </p>
-              </div>
-            )}
-          </div>
-        </AppFormModal>
-      )}
+      {/* Unified Create & Configure Product Modal */}
+      <MetalsProductEditorModal
+        open={editorOpen}
+        productId={editorProductId}
+        onClose={handleCloseEditor}
+        onSaved={() => {
+          void qc.invalidateQueries({ queryKey: ['metals-catalog-products'] });
+        }}
+      />
     </div>
   );
 }

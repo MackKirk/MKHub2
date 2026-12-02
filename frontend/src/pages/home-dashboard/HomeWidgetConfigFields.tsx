@@ -30,10 +30,20 @@ type HomeBusinessLineFieldProps = {
   me: MeForHomeWidgets | undefined;
   value: string | undefined;
   onChange: (line: HomeBusinessLine) => void;
+  /** When set, overrides default Services-accessible lines (e.g. fieldwork-only). */
+  accessibleLines?: HomeBusinessLine[];
 };
 
-export function HomeBusinessLineField({ me, value, onChange }: HomeBusinessLineFieldProps) {
-  const accessible = useMemo(() => getAccessibleHomeBusinessLines(me), [me]);
+export function HomeBusinessLineField({
+  me,
+  value,
+  onChange,
+  accessibleLines,
+}: HomeBusinessLineFieldProps) {
+  const accessible = useMemo(
+    () => accessibleLines ?? getAccessibleHomeBusinessLines(me),
+    [accessibleLines, me],
+  );
   const resolved = value?.trim()
     ? value
     : inferDefaultHomeBusinessLine(me);

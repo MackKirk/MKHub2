@@ -2,6 +2,7 @@
  * Home widget visibility: mirrors backend home_dashboard_policy + AppShell Services rules.
  */
 import { BUSINESS_LINE_CONSTRUCTION, BUSINESS_LINE_REPAIRS_MAINTENANCE } from '@/lib/businessLine';
+import { evaluatePermission } from '@/lib/permissionAccess';
 import type { GalleryItem } from './galleryConfig';
 import type { WidgetDef } from './types';
 import { inferDefaultHomeBusinessLine } from './homeBusinessLine';
@@ -55,6 +56,42 @@ export function canReadCustomersForHome(me: MeForHomeWidgets | undefined): boole
   return permSet(me).has('business:customers:read');
 }
 
+/** Fieldwork inbox / field-reports widget — read OR write OR review (matches AppShell). */
+export function canAccessFieldworkForHome(me: MeForHomeWidgets | undefined, line: string): boolean {
+  if (!me) return false;
+  const ln = normalizeBusinessLineForHome(line);
+  const required =
+    ln === BUSINESS_LINE_REPAIRS_MAINTENANCE
+      ? 'business:rm:projects:fieldwork:read'
+      : 'business:construction:projects:fieldwork:read';
+  return evaluatePermission(required, permSet(me), isAdminMe(me));
+}
+
+export function getAccessibleFieldworkBusinessLines(
+  me: MeForHomeWidgets | undefined,
+): Array<typeof BUSINESS_LINE_CONSTRUCTION | typeof BUSINESS_LINE_REPAIRS_MAINTENANCE> {
+  if (!me) return [];
+  const lines: Array<typeof BUSINESS_LINE_CONSTRUCTION | typeof BUSINESS_LINE_REPAIRS_MAINTENANCE> = [];
+  if (canAccessFieldworkForHome(me, BUSINESS_LINE_CONSTRUCTION)) lines.push(BUSINESS_LINE_CONSTRUCTION);
+  if (canAccessFieldworkForHome(me, BUSINESS_LINE_REPAIRS_MAINTENANCE)) {
+    lines.push(BUSINESS_LINE_REPAIRS_MAINTENANCE);
+  }
+  return lines;
+}
+
+/** Prefer a line with fieldwork access; fall back to home default. */
+export function inferDefaultFieldworkBusinessLine(
+  me: MeForHomeWidgets | undefined,
+): typeof BUSINESS_LINE_CONSTRUCTION | typeof BUSINESS_LINE_REPAIRS_MAINTENANCE {
+  const accessible = getAccessibleFieldworkBusinessLines(me);
+  if (accessible.length === 1) return accessible[0];
+  if (accessible.length > 1) {
+    if (accessible.includes(BUSINESS_LINE_CONSTRUCTION)) return BUSINESS_LINE_CONSTRUCTION;
+    return accessible[0];
+  }
+  return inferDefaultHomeBusinessLine(me);
+}
+
 function lineForWidgetConfig(
   config: Record<string, unknown> | undefined,
   me: MeForHomeWidgets | undefined,
@@ -105,6 +142,10 @@ export function isWidgetDefAllowed(
     type === 'project_calendar'
   ) {
     return canAccessBusinessLineForHome(me, lineForWidgetConfig(cfg as Record<string, unknown>, me));
+  }
+
+  if (type === 'list_field_reports') {
+    return canAccessFieldworkForHome(me, lineForWidgetConfig(cfg as Record<string, unknown>, me));
   }
 
   return false;

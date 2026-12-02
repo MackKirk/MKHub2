@@ -5,6 +5,7 @@ import { ChartWidget } from './widgets/ChartWidget';
 import { ListTasksWidget } from './widgets/ListTasksWidget';
 import { ListProjectsWidget } from './widgets/ListProjectsWidget';
 import { ListOpportunitiesWidget } from './widgets/ListOpportunitiesWidget';
+import { ListFieldReportsWidget } from './widgets/ListFieldReportsWidget';
 import { CalendarWidget } from './widgets/CalendarWidget';
 import { ProjectCalendarWidget } from './widgets/ProjectCalendarWidget';
 import { ScheduleWidget } from './widgets/ScheduleWidget';
@@ -72,6 +73,14 @@ const registry: WidgetRegistryEntry[] = [
     defaultSize: { w: 4, h: 2 },
     defaultConfig: { limit: 5 },
     component: ({ config }) => <ListOpportunitiesWidget config={config} />,
+  },
+  {
+    id: 'list_field_reports',
+    label: 'Field Reports',
+    category: 'Lists',
+    defaultSize: { w: 4, h: 2 },
+    defaultConfig: { limit: 5, status: 'pending' },
+    component: ({ config }) => <ListFieldReportsWidget config={config} />,
   },
   {
     id: 'calendar',

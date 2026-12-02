@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..auth.security import _has_permission, can_access_business_line
+from ..auth.security import _has_permission, can_access_business_line, user_has_fieldwork_permission
 from ..models.models import User
 from ..services.business_line import (
     BUSINESS_LINE_CONSTRUCTION,
@@ -83,6 +83,11 @@ def home_widget_allowed_for_user(user: User, widget: Dict[str, Any]) -> bool:
     if wtype in ("kpi", "chart", "list_projects", "list_opportunities", "project_calendar"):
         bl = cfg.get("business_line")
         return user_may_use_business_line_on_home(user, bl if isinstance(bl, str) else None)
+
+    if wtype == "list_field_reports":
+        bl = cfg.get("business_line")
+        line = _resolve_widget_business_line(user, bl if isinstance(bl, str) else None)
+        return user_has_fieldwork_permission(user, "read", line)
 
     return False
 

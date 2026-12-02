@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useDraggable } from '@dnd-kit/core';
-import { ChevronDown, ChevronLeft, ChevronRight, GripVertical, Loader2, Search } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  GripVertical,
+  Loader2,
+  Search,
+} from 'lucide-react';
 import {
   AppInput,
   AppTooltip,
@@ -18,7 +26,6 @@ import {
 } from '@/lib/businessLine';
 import type { ScheduleRailProject } from '../../hooks/useInProgressProjectsForSchedule';
 import { projectDragId } from './projectCalendar.dnd';
-import { divisionSwatchColor } from './projectCalendar.utils';
 import {
   flattenDivisionCatalog,
   groupProjectsByDivisionSections,
@@ -26,6 +33,7 @@ import {
   writeSectionCollapsedMap,
   type RailDivisionNode,
 } from './projectCalendarRail.utils';
+import { ProjectQuickPeekModal } from './ProjectQuickPeekModal';
 
 const STORAGE_PREFIX = 'mkhub.projectCalendar.scheduleRail.collapsed.';
 
@@ -100,16 +108,22 @@ function DraggableRailItem({
   project,
   sectionKey,
   isActive,
+  peekOpen,
+  onTogglePeek,
 }: {
   project: ScheduleRailProject;
   sectionKey: string;
   isActive: boolean;
+  peekOpen: boolean;
+  onTogglePeek: (projectId: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: projectDragId(project.id, sectionKey),
     data: { project },
   });
   const faded = isDragging || isActive;
+  const title = project.name || 'Project';
+  const code = project.code?.trim() || null;
 
   return (
     <div
@@ -129,17 +143,64 @@ function DraggableRailItem({
           aria-hidden
         />
       ) : null}
-      <button
-        type="button"
+      <div
         className={uiCx(
-          'w-full cursor-grab text-left active:cursor-grabbing',
+          'flex items-start gap-1 border bg-white py-2 pl-2.5 pr-1.5',
+          uiRadius.control,
+          'border-gray-200 shadow-sm',
           faded && 'invisible',
         )}
-        {...listeners}
-        {...attributes}
       >
-        <ProjectDragCard project={project} />
-      </button>
+        <AppTooltip
+          wrap
+          constrain
+          className="min-w-0 flex-1"
+          content={
+            <div className="max-w-xs space-y-0.5 text-left">
+              {code ? <div className="font-semibold">{code}</div> : null}
+              <div className="font-normal whitespace-pre-wrap">{title}</div>
+            </div>
+          }
+          placement="top"
+        >
+          <button
+            type="button"
+            className="flex w-full min-w-0 cursor-grab items-start gap-2 text-left active:cursor-grabbing"
+            {...listeners}
+            {...attributes}
+          >
+            <GripVertical className="mt-0.5 h-4 w-4 shrink-0 text-gray-300" aria-hidden />
+            <div className="min-w-0 flex-1">
+              {code ? (
+                <div className={uiCx(uiTypography.helper, 'truncate font-semibold text-gray-500')}>
+                  {code}
+                </div>
+              ) : null}
+              <div className="truncate text-sm font-semibold text-gray-900">{title}</div>
+            </div>
+          </button>
+        </AppTooltip>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onTogglePeek(project.id);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className={uiCx(
+            'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors',
+            peekOpen
+              ? 'bg-gray-100 text-[#7f1010]'
+              : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700',
+          )}
+          aria-label="Preview project"
+          aria-haspopup="dialog"
+          title="Preview project"
+        >
+          <Eye className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      </div>
     </div>
   );
 }
@@ -151,6 +212,7 @@ type Props = {
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
   businessLine: string;
+  detailBasePath: string;
 };
 
 export function ProjectCalendarScheduleRail({
@@ -160,15 +222,26 @@ export function ProjectCalendarScheduleRail({
   collapsed,
   onCollapsedChange,
   businessLine,
+  detailBasePath,
 }: Props) {
   const [search, setSearch] = useState('');
+  const [peekProjectId, setPeekProjectId] = useState<string | null>(null);
   const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>(() =>
     readSectionCollapsedMap(businessLine),
   );
 
   useEffect(() => {
     setSectionCollapsed(readSectionCollapsedMap(businessLine));
+    setPeekProjectId(null);
   }, [businessLine]);
+
+  useEffect(() => {
+    if (collapsed) setPeekProjectId(null);
+  }, [collapsed]);
+
+  useEffect(() => {
+    if (activeProjectId) setPeekProjectId(null);
+  }, [activeProjectId]);
 
   const { data: divisionTree, isLoading: divisionsLoading } = useQuery({
     queryKey: PROJECT_DIVISIONS_QUERY_KEY,
@@ -196,6 +269,7 @@ export function ProjectCalendarScheduleRail({
   );
 
   const toggleSection = (sectionId: string) => {
+    setPeekProjectId(null);
     setSectionCollapsed((prev) => {
       // Default collapsed when key is missing
       const currentlyCollapsed = prev[sectionId] ?? true;
@@ -204,6 +278,14 @@ export function ProjectCalendarScheduleRail({
       return next;
     });
   };
+
+  const handleTogglePeek = (projectId: string) => {
+    setPeekProjectId((prev) => (prev === projectId ? null : projectId));
+  };
+
+  const peekProject = peekProjectId
+    ? projects.find((p) => p.id === peekProjectId) ?? null
+    : null;
 
   if (collapsed) {
     return (
@@ -311,13 +393,6 @@ export function ProjectCalendarScheduleRail({
                     )}
                     aria-hidden
                   />
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full ring-1 ring-black/10"
-                    style={{
-                      backgroundColor: divisionSwatchColor(section.color, section.id),
-                    }}
-                    aria-hidden
-                  />
                   <span className={uiCx('min-w-0 flex-1 truncate', uiTypography.controlLabel)}>
                     {section.label}
                   </span>
@@ -333,6 +408,8 @@ export function ProjectCalendarScheduleRail({
                         project={project}
                         sectionKey={section.id}
                         isActive={activeProjectId === project.id}
+                        peekOpen={peekProjectId === project.id}
+                        onTogglePeek={handleTogglePeek}
                       />
                     ))}
                   </div>
@@ -346,6 +423,14 @@ export function ProjectCalendarScheduleRail({
       <footer className={uiCx(uiTypography.helper, 'shrink-0 border-t border-gray-100 px-3 py-2 text-gray-500')}>
         Drag a project onto a day to create a shift.
       </footer>
+
+      <ProjectQuickPeekModal
+        open={peekProjectId != null}
+        projectId={peekProjectId}
+        fallbackTitle={peekProject?.name || peekProject?.code}
+        detailBasePath={detailBasePath}
+        onClose={() => setPeekProjectId(null)}
+      />
     </aside>
   );
 }

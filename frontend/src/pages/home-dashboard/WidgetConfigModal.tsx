@@ -30,6 +30,8 @@ import type { MeForHomeWidgets } from './widgetVisibility';
 import {
   canAccessBusinessLineForHome,
   canReadCustomersForHome,
+  getAccessibleFieldworkBusinessLines,
+  inferDefaultFieldworkBusinessLine,
   isShortcutItemAllowed,
 } from './widgetVisibility';
 import { filterStatusesForOpportunity, filterStatusesForProject } from '@/lib/projectStatusVisibility';
@@ -267,10 +269,14 @@ export function WidgetConfigModal({ widget, onClose, onSave }: WidgetConfigModal
         widget.type === 'kpi' ||
         widget.type === 'list_projects' ||
         widget.type === 'list_opportunities' ||
+        widget.type === 'list_field_reports' ||
         widget.type === 'project_calendar' ||
         (widget.type === 'shortcuts' && widgetHasServicesShortcuts(initial.items as string[] | undefined));
       if (needsLine && !initial.business_line) {
-        initial.business_line = inferDefaultHomeBusinessLine(me);
+        initial.business_line =
+          widget.type === 'list_field_reports'
+            ? inferDefaultFieldworkBusinessLine(me)
+            : inferDefaultHomeBusinessLine(me);
       }
       setConfig(initial);
       const defaultTitle =
@@ -314,6 +320,7 @@ export function WidgetConfigModal({ widget, onClose, onSave }: WidgetConfigModal
       widget.type === 'kpi' ||
       widget.type === 'list_projects' ||
       widget.type === 'list_opportunities' ||
+      widget.type === 'list_field_reports' ||
       widget.type === 'project_calendar' ||
       (widget.type === 'shortcuts' && widgetHasServicesShortcuts(savedConfig.items as string[] | undefined))
     ) {
@@ -332,6 +339,7 @@ export function WidgetConfigModal({ widget, onClose, onSave }: WidgetConfigModal
     widget.type === 'kpi' ||
     widget.type === 'list_projects' ||
     widget.type === 'list_opportunities' ||
+    widget.type === 'list_field_reports' ||
     widget.type === 'project_calendar' ||
     (widget.type === 'shortcuts' && widgetHasServicesShortcuts(config.items as string[] | undefined));
 
@@ -362,6 +370,11 @@ export function WidgetConfigModal({ widget, onClose, onSave }: WidgetConfigModal
             me={me}
             value={config.business_line as string | undefined}
             onChange={handleBusinessLineChange}
+            accessibleLines={
+              widget.type === 'list_field_reports'
+                ? getAccessibleFieldworkBusinessLines(me)
+                : undefined
+            }
           />
         )}
 
@@ -528,7 +541,10 @@ export function WidgetConfigModal({ widget, onClose, onSave }: WidgetConfigModal
           </>
         )}
 
-        {(widget.type === 'list_tasks' || widget.type === 'list_projects' || widget.type === 'list_opportunities') &&
+        {(widget.type === 'list_tasks' ||
+          widget.type === 'list_projects' ||
+          widget.type === 'list_opportunities' ||
+          widget.type === 'list_field_reports') &&
           (widget.type === 'list_tasks' ? (
             <ConfigColumn title="List">
               <AppInput
@@ -551,6 +567,49 @@ export function WidgetConfigModal({ widget, onClose, onSave }: WidgetConfigModal
                 }
               />
             </ConfigColumn>
+          ) : widget.type === 'list_field_reports' ? (
+            <ConfigColumns
+              left={
+                <ConfigColumn title="List">
+                  <AppInput
+                    label="Title"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder={meta?.label}
+                  />
+                  <AppInput
+                    label="Number of items"
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={String(Number(config.limit) || 5)}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        limit: Math.max(1, Math.min(20, parseInt(e.target.value, 10) || 5)),
+                      })
+                    }
+                  />
+                </ConfigColumn>
+              }
+              right={
+                <ConfigColumn title="Filters">
+                  <AppSelect
+                    label="Status"
+                    value={String(config.status ?? 'pending')}
+                    onChange={(e) => setConfig({ ...config, status: e.target.value })}
+                    options={[
+                      { value: 'pending', label: 'Pending review' },
+                      { value: 'draft', label: 'Draft' },
+                      { value: 'submitted', label: 'Submitted' },
+                      { value: 'changes_requested', label: 'Changes requested' },
+                      { value: 'approved', label: 'Approved' },
+                      { value: 'all', label: 'All' },
+                    ]}
+                  />
+                </ConfigColumn>
+              }
+            />
           ) : (
             <ConfigColumns
               left={

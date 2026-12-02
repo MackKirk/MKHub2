@@ -179,6 +179,8 @@ class TestProjectCalendarShiftsOnly(unittest.TestCase):
         entry = result["days"]["2026-09-05"][0]
         self.assertEqual(entry["appearance"], "shift_only")
         self.assertEqual(entry["shift_count"], 1)
+        self.assertEqual(entry["schedule_start"], "2026-09-10")
+        self.assertEqual(entry["schedule_end"], "2026-09-20")
         # No chips on in-range days without shifts
         self.assertNotIn("2026-09-10", result["days"])
         self.assertNotIn("2026-09-15", result["days"])

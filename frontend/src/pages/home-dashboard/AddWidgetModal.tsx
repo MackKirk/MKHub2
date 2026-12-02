@@ -20,7 +20,7 @@ import {
   uiTypography,
 } from '@/components/ui';
 import type { MeForHomeWidgets } from './widgetVisibility';
-import { isGalleryItemAllowed } from './widgetVisibility';
+import { inferDefaultFieldworkBusinessLine, isGalleryItemAllowed } from './widgetVisibility';
 
 type AddWidgetModalProps = {
   open: boolean;
@@ -259,11 +259,15 @@ export function AddWidgetModal({
       item.type === 'kpi' ||
       item.type === 'list_projects' ||
       item.type === 'list_opportunities' ||
+      item.type === 'list_field_reports' ||
       item.type === 'project_calendar' ||
       (item.type === 'shortcuts' && widgetHasServicesShortcuts(item.config?.items as string[] | undefined));
     const widgetConfig: Record<string, unknown> = { ...item.config };
     if (needsBusinessLine) {
-      widgetConfig.business_line = defaultBusinessLine;
+      widgetConfig.business_line =
+        item.type === 'list_field_reports'
+          ? inferDefaultFieldworkBusinessLine(me)
+          : defaultBusinessLine;
     }
     const title =
       item.type === 'chart' && item.config?.metric

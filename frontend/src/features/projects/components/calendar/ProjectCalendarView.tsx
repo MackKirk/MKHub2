@@ -425,6 +425,7 @@ export default function ProjectCalendarView({ searchParams, businessLine, detail
                 collapsed={railCollapsed}
                 onCollapsedChange={handleRailCollapsedChange}
                 businessLine={businessLine}
+                detailBasePath={detailBasePath}
               />
             </div>
             {calendarMain}

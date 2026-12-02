@@ -78,6 +78,8 @@ type AppFileUploadBaseProps = {
   helperText?: ReactNode;
   disabled?: boolean;
   className?: string;
+  /** Extra classes for the dashed drop zone (e.g. compact padding). */
+  dropZoneClassName?: string;
   /** Fired with only the newly added file(s) (drop, pick, or paste). Useful for immediate upload flows. */
   onFilesSelected?: (added: File[]) => void | Promise<void>;
 };
@@ -156,6 +158,7 @@ export function AppFileUpload(props: AppFileUploadProps) {
     helperText,
     disabled = false,
     className,
+    dropZoneClassName,
     onFilesSelected,
   } = props;
 
@@ -276,6 +279,7 @@ export function AppFileUpload(props: AppFileUploadProps) {
     'py-6',
     disabled && 'cursor-not-allowed opacity-60',
     isDragging ? 'border-brand-red bg-red-50' : 'hover:border-brand-red hover:bg-gray-50',
+    dropZoneClassName,
   );
 
   return (

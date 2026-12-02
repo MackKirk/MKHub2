@@ -121,11 +121,12 @@ export function AppModal({
           ) : null}
           <div
             className={uiCx(
+              'min-h-0 overflow-y-auto overscroll-contain',
               bodyClassName === undefined ? uiSpacing.cardPadding : '',
               bodyClassName,
               footer
                 ? uiCx(
-                    'flex min-h-0 flex-col overflow-hidden',
+                    'flex flex-col',
                     bodyFill && 'flex-1',
                   )
                 : '',

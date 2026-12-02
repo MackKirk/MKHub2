@@ -81,6 +81,7 @@ export type ServicePaths = {
   projects: string;
   opportunities: string;
   business: string;
+  fieldReports: string;
 };
 
 export function getServicePathsForLine(line: string): ServicePaths {
@@ -90,12 +91,14 @@ export function getServicePathsForLine(line: string): ServicePaths {
       projects: '/rm-projects',
       opportunities: '/rm-opportunities',
       business: '/rm-business',
+      fieldReports: '/rm-field-reports',
     };
   }
   return {
     projects: '/projects',
     opportunities: '/opportunities',
     business: '/business',
+    fieldReports: '/field-reports',
   };
 }
 

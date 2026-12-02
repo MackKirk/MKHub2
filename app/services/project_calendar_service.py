@@ -396,6 +396,8 @@ def get_project_calendar_data(
         day_shifts: list[Shift],
         in_range: bool,
         has_date_range: bool,
+        active_start: Optional[date] = None,
+        active_end: Optional[date] = None,
     ) -> dict[str, Any]:
         has_shifts = len(day_shifts) > 0
         if in_range and has_shifts:
@@ -513,6 +515,8 @@ def get_project_calendar_data(
             "shifts": shift_payloads,
             "shift_count": len(day_shifts),
             "workers_visible": show_workers,
+            "schedule_start": active_start.isoformat() if active_start else None,
+            "schedule_end": active_end.isoformat() if active_end else None,
         }
         return entry
 
@@ -530,7 +534,15 @@ def get_project_calendar_data(
             if not day_shifts:
                 continue
             in_range = _day_in_active_range(day, active_start, active_end)
-            entry = build_project_entry(p, day, day_shifts, in_range, has_date_range)
+            entry = build_project_entry(
+                p,
+                day,
+                day_shifts,
+                in_range,
+                has_date_range,
+                active_start,
+                active_end,
+            )
             days_out.setdefault(day_key, []).append(entry)
             projects_with_shifts.add(pid)
 

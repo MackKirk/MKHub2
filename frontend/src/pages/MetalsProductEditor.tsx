@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
@@ -7,10 +6,11 @@ import {
   AlertTriangle,
   Archive,
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   FileText,
   Globe,
   Image as ImageIcon,
@@ -20,7 +20,6 @@ import {
   Save,
   Star,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import LoadingOverlay from '@/components/LoadingOverlay';
 import { useConfirm } from '@/components/ConfirmProvider';
@@ -42,6 +41,7 @@ import {
   type OptionDefinitionDraft,
   type OptionType,
   type ProductConfiguration,
+  type ProductMediaItem,
   type SalesMode,
   lifecycleLabel,
   salesModeLabel,
@@ -52,24 +52,47 @@ import {
   AppButton,
   AppCard,
   AppCheckbox,
+  AppFileUpload,
   AppInput,
-  AppPageHeader,
+  AppModal,
   AppSelect,
   AppTextarea,
   getAppTabButtonClassName,
   uiCx,
+  uiPageHeader,
   uiSpacing,
 } from '@/components/ui';
+
+const MEDIA_UPLOAD_ACCEPT = 'image/*,.pdf,.dwg,.dxf,.step,.stp,application/pdf';
+
+function isPhotoMedia(m: Pick<ProductMediaItem, 'media_kind'>): boolean {
+  return m.media_kind === 'photo' || m.media_kind === 'section_drawing';
+}
+
+function inferMediaKind(file: File): MediaKind | null {
+  const type = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  if (type.startsWith('image/') || /\.(svg|png|jpe?g|webp|gif)$/i.test(name)) {
+    return 'photo';
+  }
+  if (type === 'application/pdf' || name.endsWith('.pdf')) {
+    return 'technical_pdf';
+  }
+  if (/\.(dwg|dxf|step|stp)$/i.test(name)) {
+    return 'cad_file';
+  }
+  return null;
+}
 
 type TabId = 'general' | 'media' | 'specs' | 'options' | 'commercial' | 'publish';
 
 const TABS: { id: TabId; label: string }[] = [
-  { id: 'general', label: '1. General Information' },
-  { id: 'media', label: '2. Images & Documents' },
-  { id: 'specs', label: '3. Technical Specs' },
-  { id: 'options', label: '4. Product Options' },
-  { id: 'commercial', label: '5. Sales Mode & Commercial' },
-  { id: 'publish', label: '6. Preview & Publish' },
+  { id: 'general', label: '1. General' },
+  { id: 'media', label: '2. Media & Docs' },
+  { id: 'specs', label: '3. Specs' },
+  { id: 'options', label: '4. Options' },
+  { id: 'commercial', label: '5. Commercial' },
+  { id: 'publish', label: '6. Publish' },
 ];
 
 type SpecRow = { key: string; value: string };
@@ -100,12 +123,24 @@ function specRowsToObject(rows: SpecRow[]): Record<string, unknown> {
   return out;
 }
 
-export default function MetalsProductEditor() {
-  const { id } = useParams<{ id: string }>();
-  const isNew = !id || id === 'new';
-  const navigate = useNavigate();
+export type MetalsProductEditorModalProps = {
+  open: boolean;
+  productId: string | null;
+  onClose: () => void;
+  onSaved?: () => void;
+};
+
+export function MetalsProductEditorModal({
+  open,
+  productId,
+  onClose,
+  onSaved,
+}: MetalsProductEditorModalProps) {
   const qc = useQueryClient();
   const confirm = useConfirm();
+
+  const [activeId, setActiveId] = useState<string | null>(productId);
+  const isNew = !activeId;
 
   const [activeTab, setActiveTab] = useState<TabId>('general');
   const [dirty, setDirty] = useState(false);
@@ -141,12 +176,6 @@ export default function MetalsProductEditor() {
   const [colourMaterialFilter, setColourMaterialFilter] = useState('');
   const [colourCoatingFilter, setColourCoatingFilter] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
-
-  // Media upload controls
-  const [uploadKind, setUploadKind] = useState<MediaKind>('photo');
-  const [uploadTitle, setUploadTitle] = useState('');
-  const [uploadAlt, setUploadAlt] = useState('');
-  const [uploadPublic, setUploadPublic] = useState(true);
 
   const { data: me } = useQuery({
     queryKey: ['me'],
@@ -187,14 +216,48 @@ export default function MetalsProductEditor() {
     isLoading,
     refetch,
   } = useQuery({
-    queryKey: ['metals-catalog-product', id],
-    queryFn: () => api<CatalogProduct>('GET', `/metals/catalog/products/${id}`),
-    enabled: !isNew && canRead,
+    queryKey: ['metals-catalog-product', activeId],
+    queryFn: () => api<CatalogProduct>('GET', `/metals/catalog/products/${activeId}`),
+    enabled: open && !isNew && canRead,
   });
+
+  // Sync modal open/productId changes and reset form for "new"
+  useEffect(() => {
+    if (!open) return;
+    setActiveId(productId);
+    setActiveTab('general');
+    if (!productId) {
+      setName('');
+      setSku('');
+      setSlug('');
+      setSlugTouched(false);
+      setCategoryId('');
+      setSortIndex('0');
+      setShortDescription('');
+      setDescription('');
+      setSalesMode('quote_only');
+      setDefaultUomCode('');
+      setMinOrderQty('');
+      setMaxOrderQty('');
+      setQtyStep('');
+      setLeadTimeNote('');
+      setAvailabilityStatus('made_to_order');
+      setAllowCustomNotes(true);
+      setCustomRequestLabel('');
+      setSpecRows([]);
+      setConfig(EMPTY_CONFIGURATION);
+      setColourSearch('');
+      setColourCollectionFilter('');
+      setColourMaterialFilter('');
+      setColourCoatingFilter('');
+      setSelectedTemplateId('');
+      setDirty(false);
+    }
+  }, [open, productId]);
 
   // Hydrate form from loaded product
   useEffect(() => {
-    if (!product) return;
+    if (!open || !product || isNew) return;
     setName(product.name || '');
     setSku(product.sku || '');
     setSlug(product.slug || '');
@@ -215,18 +278,18 @@ export default function MetalsProductEditor() {
     setSpecRows(specsObjectToRows(product.specs));
     setConfig(product.configuration || EMPTY_CONFIGURATION);
     setDirty(false);
-  }, [product]);
+  }, [open, product, isNew]);
 
   // Warn browser before closing tab with unsaved changes
   useEffect(() => {
-    if (!dirty) return;
+    if (!open || !dirty) return;
     const handler = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
-  }, [dirty]);
+  }, [open, dirty]);
 
   // Connected compatibility helpers (STRICTLY from explicit DB relationships — never invented)
   const selectedMaterialIds = useMemo(
@@ -332,16 +395,52 @@ export default function MetalsProductEditor() {
     setDirty(true);
   }
 
-  async function handleBack() {
+  async function handleClose() {
     if (dirty) {
       const ok = await confirm({
         title: 'Discard unsaved changes?',
-        message: 'You have unsaved edits on this product. Leave without saving?',
-        confirmText: 'Discard & Leave',
+        message: 'You have unsaved edits on this product. Close without saving?',
+        confirmText: 'Discard & Close',
       });
       if (!ok) return;
     }
-    navigate('/metals/products');
+    setDirty(false);
+    onClose();
+  }
+
+  function buildConfigForSave(cfg: ProductConfiguration): ProductConfiguration {
+    const allowedMatIds = new Set(cfg.materials.map((m) => m.material_id));
+    const coatingMap = new Map<string, { material_id: string | null; coating_id: string; is_default: boolean; sort_index: number }>();
+
+    // Preserve existing coating links for currently enabled materials
+    for (const c of cfg.coatings) {
+      if (!c.material_id || allowedMatIds.has(c.material_id)) {
+        const key = `${c.material_id || ''}::${c.coating_id}`;
+        coatingMap.set(key, c);
+      }
+    }
+
+    // Automatically include coatings required by selected colours
+    for (const selCol of cfg.colours) {
+      const colObj = libs?.colours.find((x) => x.id === selCol.colour_id);
+      if (colObj?.coating_id) {
+        const matId = colObj.material_id && allowedMatIds.has(colObj.material_id) ? colObj.material_id : null;
+        const key = `${matId || ''}::${colObj.coating_id}`;
+        if (!coatingMap.has(key)) {
+          coatingMap.set(key, {
+            material_id: matId,
+            coating_id: colObj.coating_id,
+            is_default: coatingMap.size === 0,
+            sort_index: coatingMap.size,
+          });
+        }
+      }
+    }
+
+    return {
+      ...cfg,
+      coatings: Array.from(coatingMap.values()),
+    };
   }
 
   async function handleSaveDraft(): Promise<CatalogProduct | null> {
@@ -352,10 +451,13 @@ export default function MetalsProductEditor() {
     }
     setSaving(true);
     try {
+      const resolvedSlug = isNew
+        ? slugifyClient(name)
+        : (slug.trim() || slugifyClient(name));
       const bodyPayload = {
         name: name.trim(),
         sku: sku.trim() || null,
-        slug: slug.trim() || slugifyClient(name),
+        slug: resolvedSlug,
         category_id: categoryId || null,
         sort_index: parseInt(sortIndex, 10) || 0,
         short_description: shortDescription.trim() || null,
@@ -371,40 +473,43 @@ export default function MetalsProductEditor() {
         allow_custom_request_notes: allowCustomNotes,
         custom_request_label: customRequestLabel.trim() || null,
       };
+      const configPayload = buildConfigForSave(config);
 
       let saved: CatalogProduct;
       if (isNew) {
         saved = await api<CatalogProduct>('POST', '/metals/catalog/products', bodyPayload);
         // Save configuration if any configured
         if (
-          config.materials.length ||
-          config.gauges.length ||
-          config.coatings.length ||
-          config.colours.length ||
-          config.option_definitions.length ||
-          config.optional_services.length
+          configPayload.materials.length ||
+          configPayload.gauges.length ||
+          configPayload.coatings.length ||
+          configPayload.colours.length ||
+          configPayload.option_definitions.length ||
+          configPayload.optional_services.length
         ) {
           saved = await api<CatalogProduct>(
             'PUT',
             `/metals/catalog/products/${saved.id}/configuration`,
-            config
+            configPayload
           );
         }
-        toast.success('Product draft created');
+        toast.success('Product draft created — you can now configure media, options, and publish');
         setDirty(false);
+        setActiveId(saved.id);
         await qc.invalidateQueries({ queryKey: ['metals-catalog-products'] });
-        navigate(`/metals/products/${saved.id}`, { replace: true });
+        onSaved?.();
         return saved;
       } else {
-        await api<CatalogProduct>('PUT', `/metals/catalog/products/${id}`, bodyPayload);
+        await api<CatalogProduct>('PUT', `/metals/catalog/products/${activeId}`, bodyPayload);
         saved = await api<CatalogProduct>(
           'PUT',
-          `/metals/catalog/products/${id}/configuration`,
-          config
+          `/metals/catalog/products/${activeId}/configuration`,
+          configPayload
         );
         toast.success('Product changes saved');
         setDirty(false);
         await qc.invalidateQueries({ queryKey: ['metals-catalog-products'] });
+        onSaved?.();
         await refetch();
         return saved;
       }
@@ -428,6 +533,7 @@ export default function MetalsProductEditor() {
       await api('POST', `/metals/catalog/products/${product.id}/${action}`);
       toast.success(product.is_published ? 'Product unpublished' : 'Product published to website');
       await qc.invalidateQueries({ queryKey: ['metals-catalog-products'] });
+      onSaved?.();
       await refetch();
     } catch (e: any) {
       toast.error(e?.message || 'Failed to update publish state');
@@ -452,6 +558,7 @@ export default function MetalsProductEditor() {
       await api('POST', `/metals/catalog/products/${product.id}/${isArchived ? 'restore' : 'archive'}`);
       toast.success(isArchived ? 'Product restored to Draft' : 'Product archived');
       await qc.invalidateQueries({ queryKey: ['metals-catalog-products'] });
+      onSaved?.();
       await refetch();
     } catch (e: any) {
       toast.error(e?.message || 'Failed to update archive state');
@@ -467,7 +574,8 @@ export default function MetalsProductEditor() {
       const cloned = await api<CatalogProduct>('POST', `/metals/catalog/products/${product.id}/duplicate`);
       toast.success('Duplicated into a new Draft');
       await qc.invalidateQueries({ queryKey: ['metals-catalog-products'] });
-      navigate(`/metals/products/${cloned.id}`);
+      onSaved?.();
+      setActiveId(cloned.id);
     } catch (e: any) {
       toast.error(e?.message || 'Failed to duplicate');
     } finally {
@@ -751,24 +859,39 @@ export default function MetalsProductEditor() {
     markDirty();
   }
 
-  // Media upload handler
-  async function handleUploadMedia(file: File | null) {
-    if (!file || !product) return;
+  async function handleUploadFiles(files: File[]) {
+    if (!product || !files.length) return;
     setUploadingMedia(true);
+    let uploaded = 0;
+    let failed = 0;
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('media_kind', uploadKind);
-      if (uploadTitle.trim()) fd.append('title', uploadTitle.trim());
-      if (uploadAlt.trim()) fd.append('alt_text', uploadAlt.trim());
-      fd.append('is_public', String(uploadPublic));
-      await api('POST', `/metals/catalog/products/${product.id}/media`, fd);
-      toast.success('Media uploaded');
-      setUploadTitle('');
-      setUploadAlt('');
-      await refetch();
-    } catch (e: any) {
-      toast.error(e?.message || 'Upload failed');
+      for (const file of files) {
+        const mediaKind = inferMediaKind(file);
+        if (!mediaKind) {
+          toast.error(`Unsupported file type: ${file.name}`);
+          failed += 1;
+          continue;
+        }
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          fd.append('media_kind', mediaKind);
+          fd.append('title', file.name);
+          fd.append('is_public', 'true');
+          await api('POST', `/metals/catalog/products/${product.id}/media`, fd);
+          uploaded += 1;
+        } catch (e: any) {
+          failed += 1;
+          toast.error(e?.message || `Failed to upload ${file.name}`);
+        }
+      }
+      if (uploaded > 0) {
+        toast.success(uploaded === 1 ? 'File uploaded' : `${uploaded} files uploaded`);
+        await refetch();
+      }
+      if (failed > 0 && uploaded === 0) {
+        // individual errors already toasted
+      }
     } finally {
       setUploadingMedia(false);
     }
@@ -793,7 +916,7 @@ export default function MetalsProductEditor() {
       await api('PATCH', `/metals/catalog/products/${product.id}/media/${mediaId}`, {
         is_public: !currentPublic,
       });
-      toast.success(!currentPublic ? 'Marked public' : 'Marked private (staff only)');
+      toast.success(!currentPublic ? 'Shown on website' : 'Hidden from website');
       await refetch();
     } catch (e: any) {
       toast.error(e?.message || 'Failed to update visibility');
@@ -803,88 +926,106 @@ export default function MetalsProductEditor() {
   async function handleDeleteMedia(mediaId: string) {
     if (!product) return;
     const ok = await confirm({
-      title: 'Remove media from this product?',
-      message: 'This detaches the media from this product without deleting files still used by other products.',
-      confirmText: 'Remove Media',
+      title: 'Remove this file?',
+      message: 'This removes the file from this product. Files still used by other products are kept.',
+      confirmText: 'Remove',
     });
     if (!ok) return;
     try {
       await api('DELETE', `/metals/catalog/products/${product.id}/media/${mediaId}`);
-      toast.success('Media removed');
+      toast.success('File removed');
       await refetch();
     } catch (e: any) {
-      toast.error(e?.message || 'Failed to remove media');
+      toast.error(e?.message || 'Failed to remove file');
     }
   }
 
-  async function handleMoveMedia(index: number, dir: -1 | 1) {
+  async function handleMoveMediaInGroup(mediaId: string, dir: -1 | 1, group: ProductMediaItem[]) {
     if (!product?.media) return;
-    const target = index + dir;
-    if (target < 0 || target >= product.media.length) return;
+    const groupIndex = group.findIndex((m) => m.id === mediaId);
+    const swapWith = groupIndex + dir;
+    if (groupIndex < 0 || swapWith < 0 || swapWith >= group.length) return;
+    const fromId = group[groupIndex].id;
+    const toId = group[swapWith].id;
     const ids = product.media.map((m) => m.id);
-    [ids[index], ids[target]] = [ids[target], ids[index]];
+    const fromPos = ids.indexOf(fromId);
+    const toPos = ids.indexOf(toId);
+    if (fromPos < 0 || toPos < 0) return;
+    [ids[fromPos], ids[toPos]] = [ids[toPos], ids[fromPos]];
     try {
       await api('PUT', `/metals/catalog/products/${product.id}/media/reorder`, { media_ids: ids });
       await refetch();
     } catch (e: any) {
-      toast.error(e?.message || 'Failed to reorder media');
+      toast.error(e?.message || 'Failed to reorder');
     }
   }
 
-  if (!isNew && isLoading) {
-    return (
-      <LoadingOverlay isLoading={true}>
-        <div className="min-h-[400px]" />
-      </LoadingOverlay>
-    );
-  }
+  if (!open) return null;
 
   const isArchived = product?.lifecycle_status === 'archived';
   const categories = catData?.items || [];
 
   return (
-    <div className={uiCx('w-full min-w-0', uiSpacing.pageStack, 'min-h-full bg-gray-50')}>
-      <AppPageHeader
-        title={
-          <span className="flex flex-wrap items-center gap-2">
-            <span className="truncate">
-              {name || (isNew ? 'New Catalog Product' : 'Untitled Product')}
-            </span>
-            <AppBadge
-              variant={
-                salesMode === 'configurable'
-                  ? 'info'
-                  : salesMode === 'standard_fixed'
-                    ? 'neutral'
-                    : 'warning'
-              }
-            >
-              {salesModeLabel(salesMode)}
-            </AppBadge>
-            {product && (
+    <AppModal
+      open={open}
+      onClose={() => void handleClose()}
+      size="lg"
+      dialogClassName="!max-w-5xl"
+      bodyClassName="bg-gray-50"
+      headerContent={
+        <div className="flex items-center gap-3 min-w-0">
+          <div className={uiPageHeader.iconTile}>
+            <Package className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-gray-900 truncate">
+                {name || (isNew ? 'New Catalog Product' : 'Untitled Product')}
+              </h2>
               <AppBadge
                 variant={
-                  isArchived ? 'neutral' : product.is_published ? 'success' : 'warning'
+                  salesMode === 'configurable'
+                    ? 'info'
+                    : salesMode === 'standard_fixed'
+                      ? 'neutral'
+                      : 'warning'
                 }
               >
-                {lifecycleLabel(product.lifecycle_status, product.is_published)}
+                {salesModeLabel(salesMode)}
               </AppBadge>
-            )}
-            {dirty && <AppBadge variant="warning">Unsaved Changes</AppBadge>}
-          </span>
-        }
-        subtitle={sku ? `SKU: ${sku}` : 'Configure product details, media, specifications, and options'}
-        icon={<Package className="h-4 w-4" />}
-        onBack={handleBack}
-        backLabel="Back to Products"
-        actions={
+              {product && !isNew && (
+                <AppBadge
+                  variant={
+                    isArchived ? 'neutral' : product.is_published ? 'success' : 'warning'
+                  }
+                >
+                  {lifecycleLabel(product.lifecycle_status, product.is_published)}
+                </AppBadge>
+              )}
+              {dirty && <AppBadge variant="warning">Unsaved Changes</AppBadge>}
+            </div>
+            <p className="text-xs text-gray-500 mt-0.5 truncate">
+              {isNew
+                ? 'Fill General details and click Create Draft to unlock media, options, and publishing.'
+                : 'Configure product details, photos, options, and website visibility'}
+            </p>
+          </div>
+        </div>
+      }
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
           <div className="flex flex-wrap items-center gap-2">
+            <AppButton variant="secondary" size="sm" onClick={() => void handleClose()}>
+              Close
+            </AppButton>
             {!isNew && canWrite && (
               <AppButton variant="secondary" size="sm" disabled={saving} onClick={handleDuplicate}>
                 <Copy className="w-3.5 h-3.5 mr-1.5" />
                 Duplicate
               </AppButton>
             )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             {canWrite && (
               <AppButton variant="primary" size="sm" disabled={saving} onClick={handleSaveDraft}>
                 <Save className="w-3.5 h-3.5 mr-1.5" />
@@ -903,11 +1044,11 @@ export default function MetalsProductEditor() {
               </AppButton>
             )}
           </div>
-        }
-      />
-
-      {/* 6-Tab Navigation Bar with Completion/Validation Badges */}
-      <div className="flex flex-wrap gap-1.5">
+        </div>
+      }
+    >
+      {/* 6-Tab Navigation Bar (fixed above scrollable body) */}
+      <div className="shrink-0 flex flex-wrap items-center gap-1.5 border-b border-gray-200 bg-white px-4 py-2.5 sm:px-5">
         {TABS.map((t) => {
           const st = tabStatus[t.id];
           const active = activeTab === t.id;
@@ -916,13 +1057,13 @@ export default function MetalsProductEditor() {
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id)}
-              className={getAppTabButtonClassName(active)}
+              className={getAppTabButtonClassName(active, 'brand', 'sm')}
             >
               <span>{t.label}</span>
               {st.errors > 0 ? (
                 <span
                   className={uiCx(
-                    'w-2 h-2 rounded-full',
+                    'w-1.5 h-1.5 rounded-full',
                     active ? 'bg-white' : 'bg-red-600'
                   )}
                   title={`${st.errors} invalid error(s)`}
@@ -930,7 +1071,7 @@ export default function MetalsProductEditor() {
               ) : st.warnings > 0 ? (
                 <span
                   className={uiCx(
-                    'w-2 h-2 rounded-full',
+                    'w-1.5 h-1.5 rounded-full',
                     active ? 'bg-amber-200' : 'bg-amber-500'
                   )}
                   title={`${st.warnings} incomplete item(s)`}
@@ -941,9 +1082,16 @@ export default function MetalsProductEditor() {
         })}
       </div>
 
+      {!isNew && isLoading ? (
+        <LoadingOverlay isLoading={true}>
+          <div className="min-h-[300px]" />
+        </LoadingOverlay>
+      ) : (
+        <div className={uiCx('flex-1 min-h-0 overflow-y-auto p-4 sm:p-5', uiSpacing.pageStack)}>
+
       {/* TAB 1: GENERAL INFORMATION */}
       {activeTab === 'general' && (
-        <AppCard className="p-5 space-y-4">
+        <AppCard bodyClassName="p-5 space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
@@ -962,80 +1110,20 @@ export default function MetalsProductEditor() {
             </div>
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                SKU (optional)
+                Category
               </label>
-              <AppInput
-                value={sku}
+              <AppSelect
+                value={categoryId}
                 disabled={!canWrite}
                 onChange={(e) => {
-                  setSku(e.target.value);
+                  setCategoryId(e.target.value);
                   markDirty();
                 }}
-                placeholder="e.g. MKM-ZBAR-001"
+                options={[
+                  { value: '', label: 'Uncategorized' },
+                  ...categories.map((c) => ({ value: c.id, label: c.name })),
+                ]}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                URL Slug *
-              </label>
-              <AppInput
-                value={slug}
-                disabled={!canWrite}
-                onChange={(e) => {
-                  setSlugTouched(true);
-                  setSlug(e.target.value);
-                  markDirty();
-                }}
-                placeholder="custom-z-bar-flashing"
-              />
-              {product?.is_published && slug !== product.slug && (
-                <p className="text-xs text-amber-700 mt-1 flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  Changing the slug of a published product will automatically preserve the previous URL (
-                  <span className="font-mono">/{product.slug}</span>) in slug history.
-                </p>
-              )}
-              {(product?.slug_history?.length ?? 0) > 0 && (
-                <p className="text-[11px] text-gray-500 mt-1">
-                  Preserved legacy slugs: {product!.slug_history!.map((s) => `/${s}`).join(', ')}
-                </p>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  Category
-                </label>
-                <select className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none disabled:bg-gray-100"
-                  value={categoryId}
-                  disabled={!canWrite}
-                  onChange={(e) => {
-                    setCategoryId(e.target.value);
-                    markDirty();
-                  }}
-                >
-                  <option value="">Uncategorized</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  Sort Order
-                </label>
-                <AppInput
-                  type="number"
-                  value={sortIndex}
-                  disabled={!canWrite}
-                  onChange={(e) => {
-                    setSortIndex(e.target.value);
-                    markDirty();
-                  }}
-                />
-              </div>
             </div>
           </div>
 
@@ -1066,171 +1154,214 @@ export default function MetalsProductEditor() {
                 setDescription(e.target.value);
                 markDirty();
               }}
-              placeholder="Detailed architectural & fabrication notes..."
+              placeholder="Detailed product notes..."
             />
           </div>
         </AppCard>
       )}
 
       {/* TAB 2: IMAGES & DOCUMENTS */}
-      {activeTab === 'media' && (
-        <AppCard className="p-5 space-y-5">
-          {isNew ? (
-            <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
-              Save the product draft first to upload gallery photos, section drawings, technical PDFs, or CAD files.
-            </div>
-          ) : (
-            <>
-              {canWrite && (
-                <div className="p-4 rounded-lg bg-gray-50 border border-gray-200 space-y-3">
-                  <div className="text-sm font-semibold text-gray-900">
-                    Upload Product Image or Technical Document
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                    <select className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none disabled:bg-gray-100"
-                      value={uploadKind}
-                      onChange={(e) => setUploadKind(e.target.value as MediaKind)}
-                    >
-                      <option value="photo">Product Photo (JPG/PNG/WebP)</option>
-                      <option value="section_drawing">Section Drawing (SVG/PNG/PDF)</option>
-                      <option value="technical_pdf">Technical Spec Sheet (PDF)</option>
-                      <option value="cad_file">CAD File (DWG/DXF/STEP)</option>
-                    </select>
-                    <AppInput
-                      value={uploadTitle}
-                      onChange={(e) => setUploadTitle(e.target.value)}
-                      placeholder="Title (optional)"
+      {activeTab === 'media' && (() => {
+        const allMedia = product?.media || [];
+        const photos = allMedia.filter(isPhotoMedia);
+        const documents = allMedia.filter((m) => !isPhotoMedia(m));
+        return (
+          <AppCard bodyClassName="p-4 space-y-4">
+            {isNew ? (
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
+                Save the product draft first to add photos and documents.
+              </div>
+            ) : (
+              <>
+                {canWrite && (
+                  <div className="space-y-1">
+                    <AppFileUpload
+                      mode="multiple"
+                      value={[]}
+                      onChange={() => {}}
+                      accept={MEDIA_UPLOAD_ACCEPT}
+                      label="Add photos or documents"
+                      fieldHint="Photos & documents\n\nDrag and drop, or click to browse. Images become photos; PDFs and CAD files go under Documents. New files are public until you hide them."
+                      disabled={uploadingMedia}
+                      dropZoneClassName="!py-3 !px-3"
+                      onFilesSelected={handleUploadFiles}
                     />
-                    <AppInput
-                      value={uploadAlt}
-                      onChange={(e) => setUploadAlt(e.target.value)}
-                      placeholder="Alt text / note (optional)"
-                    />
-                    <div className="flex items-center justify-between gap-2">
-                      <AppCheckbox
-                        checked={uploadPublic}
-                        onChange={(checked) => setUploadPublic(checked)}
-                        label="Public"
-                      />
-                      <label className="cursor-pointer inline-flex items-center px-3 py-1.5 rounded-lg bg-brand-red text-white text-xs font-semibold hover:opacity-90">
-                        <Upload className="w-3.5 h-3.5 mr-1.5" />
-                        {uploadingMedia ? 'Uploading...' : 'Choose File'}
-                        <input
-                          type="file"
-                          className="hidden"
-                          disabled={uploadingMedia}
-                          onChange={(e) => {
-                            handleUploadMedia(e.target.files?.[0] || null);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-gray-500">
-                    Existing inline SVG section drawings remain available as automatic fallbacks when no custom section drawing is uploaded.
-                  </p>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {(product?.media || []).map((m, idx) => (
-                  <div
-                    key={m.id}
-                    className="border border-gray-200 rounded-lg p-3 bg-white flex flex-col gap-2"
-                  >
-                    <div className="aspect-[4/3] rounded bg-gray-100 overflow-hidden flex items-center justify-center relative">
-                      {m.media_kind === 'photo' || m.media_kind === 'section_drawing' ? (
-                        <img
-                          src={withFileAccessToken(m.staff_url)}
-                          alt={m.alt_text || m.title || ''}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <FileText className="w-10 h-10 text-gray-400" />
-                      )}
-                      {m.is_primary && (
-                        <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-amber-500 text-white text-[10px] font-bold flex items-center gap-1">
-                          <Star className="w-3 h-3 fill-current" /> Primary
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-gray-900 truncate">
-                          {m.title || m.media_kind}
-                        </div>
-                        <div className="text-[11px] text-gray-500 uppercase">{m.media_kind}</div>
-                      </div>
-                      <AppBadge variant={m.is_public ? 'success' : 'neutral'}>
-                        {m.is_public ? 'Public' : 'Private'}
-                      </AppBadge>
-                    </div>
-                    {canWrite && (
-                      <div className="flex items-center justify-between pt-2 border-t border-gray-100">
-                        <div className="flex items-center gap-1">
-                          <AppButton
-                            variant="ghost"
-                            size="sm"
-                            disabled={idx === 0}
-                            onClick={() => handleMoveMedia(idx, -1)}
-                          >
-                            <ArrowUp className="w-3.5 h-3.5" />
-                          </AppButton>
-                          <AppButton
-                            variant="ghost"
-                            size="sm"
-                            disabled={idx === (product?.media?.length || 1) - 1}
-                            onClick={() => handleMoveMedia(idx, 1)}
-                          >
-                            <ArrowDown className="w-3.5 h-3.5" />
-                          </AppButton>
-                          {m.media_kind === 'photo' && !m.is_primary && (
-                            <AppButton
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleSetPrimaryMedia(m.id)}
-                              title="Set as Primary Photo"
-                            >
-                              <Star className="w-3.5 h-3.5 text-amber-500" />
-                            </AppButton>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <AppButton
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleToggleMediaPublic(m.id, m.is_public)}
-                          >
-                            {m.is_public ? 'Make Private' : 'Make Public'}
-                          </AppButton>
-                          <AppButton
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleDeleteMedia(m.id)}
-                          >
-                            <Trash2 className="w-3.5 h-3.5 text-red-600" />
-                          </AppButton>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-                {(product?.media || []).length === 0 && (
-                  <div className="col-span-full text-center py-10 text-sm text-gray-500 border border-dashed border-gray-300 rounded-lg">
-                    <ImageIcon className="w-8 h-8 text-gray-300 mx-auto mb-2" />
-                    No gallery images or technical documents attached yet.
+                    {uploadingMedia ? (
+                      <p className="text-xs text-gray-500">Uploading…</p>
+                    ) : null}
                   </div>
                 )}
-              </div>
-            </>
-          )}
-        </AppCard>
-      )}
+
+                <div className="space-y-2">
+                  <div className="text-sm font-semibold text-gray-900">Photos</div>
+                  {photos.length === 0 ? (
+                    <p className="text-xs text-gray-500">No photos yet.</p>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                      {photos.map((m, idx) => (
+                        <div
+                          key={m.id}
+                          className="border border-gray-200 rounded-lg p-2 bg-white flex flex-col gap-1.5"
+                        >
+                          <div className="h-24 rounded bg-gray-100 overflow-hidden flex items-center justify-center relative">
+                            <img
+                              src={withFileAccessToken(m.staff_url)}
+                              alt={m.alt_text || m.title || ''}
+                              className="w-full h-full object-cover"
+                            />
+                            {m.is_primary && (
+                              <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-amber-500 text-white text-[9px] font-bold flex items-center gap-0.5">
+                                <Star className="w-2.5 h-2.5 fill-current" /> Primary
+                              </span>
+                            )}
+                            {!m.is_public && (
+                              <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-gray-800/80 text-white text-[9px] font-semibold">
+                                Hidden
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-medium text-gray-900 truncate" title={m.title || 'Photo'}>
+                            {m.title || 'Photo'}
+                          </div>
+                          {canWrite && (
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-0.5">
+                                <AppButton
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveMediaInGroup(m.id, -1, photos)}
+                                  title="Move up"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </AppButton>
+                                <AppButton
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={idx === photos.length - 1}
+                                  onClick={() => handleMoveMediaInGroup(m.id, 1, photos)}
+                                  title="Move down"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </AppButton>
+                                {!m.is_primary && (
+                                  <AppButton
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => handleSetPrimaryMedia(m.id)}
+                                    title="Set as primary photo"
+                                  >
+                                    <Star className="w-3 h-3 text-amber-500" />
+                                  </AppButton>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-0.5">
+                                <AppButton
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => handleToggleMediaPublic(m.id, m.is_public)}
+                                  title={m.is_public ? 'Hide from website' : 'Show on website'}
+                                >
+                                  {m.is_public ? (
+                                    <EyeOff className="w-3 h-3 text-gray-600" />
+                                  ) : (
+                                    <Eye className="w-3 h-3 text-gray-600" />
+                                  )}
+                                </AppButton>
+                                <AppButton
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => handleDeleteMedia(m.id)}
+                                  title="Remove"
+                                >
+                                  <Trash2 className="w-3 h-3 text-red-600" />
+                                </AppButton>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-sm font-semibold text-gray-900">Documents</div>
+                  {documents.length === 0 ? (
+                    <p className="text-xs text-gray-500">No documents yet.</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {documents.map((m, idx) => (
+                        <div
+                          key={m.id}
+                          className="border border-gray-200 rounded-lg px-3 py-2 bg-white flex items-center gap-3"
+                        >
+                          <FileText className="w-4 h-4 text-gray-400 shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-gray-900 truncate">
+                              {m.title || 'Document'}
+                            </div>
+                            <div className="text-[11px] text-gray-500">
+                              {m.media_kind === 'cad_file' ? 'CAD file' : 'PDF'}
+                              {!m.is_public ? ' · Hidden' : ''}
+                            </div>
+                          </div>
+                          {canWrite && (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <AppButton
+                                variant="ghost"
+                                size="sm"
+                                disabled={idx === 0}
+                                onClick={() => handleMoveMediaInGroup(m.id, -1, documents)}
+                                title="Move up"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </AppButton>
+                              <AppButton
+                                variant="ghost"
+                                size="sm"
+                                disabled={idx === documents.length - 1}
+                                onClick={() => handleMoveMediaInGroup(m.id, 1, documents)}
+                                title="Move down"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </AppButton>
+                              <AppButton
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleToggleMediaPublic(m.id, m.is_public)}
+                                title={m.is_public ? 'Hide from website' : 'Show on website'}
+                              >
+                                {m.is_public ? (
+                                  <EyeOff className="w-3 h-3 text-gray-600" />
+                                ) : (
+                                  <Eye className="w-3 h-3 text-gray-600" />
+                                )}
+                              </AppButton>
+                              <AppButton
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleDeleteMedia(m.id)}
+                                title="Remove"
+                              >
+                                <Trash2 className="w-3 h-3 text-red-600" />
+                              </AppButton>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </AppCard>
+        );
+      })()}
 
       {/* TAB 3: TECHNICAL SPECIFICATIONS (Structured Editor — No Raw JSON) */}
       {activeTab === 'specs' && (
-        <AppCard className="p-5 space-y-4">
+        <AppCard bodyClassName="p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-bold text-gray-900">Technical Specifications</h2>
@@ -1312,7 +1443,7 @@ export default function MetalsProductEditor() {
         <div className="space-y-5">
           {/* Template Quick Apply */}
           {!isNew && canWrite && (libs?.templates?.length || 0) > 0 && (
-            <AppCard className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <AppCard bodyClassName="p-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-bold text-gray-900">Apply Configuration Template</div>
                 <div className="text-[11px] text-gray-500">
@@ -1344,136 +1475,54 @@ export default function MetalsProductEditor() {
             </AppCard>
           )}
 
-          {/* 1. Connected Materials -> Coatings & Gauges */}
-          <AppCard className="p-5 space-y-4">
+          {/* 1. Available Materials */}
+          <AppCard bodyClassName="p-5 space-y-4">
             <div>
               <h2 className="text-sm font-bold text-gray-900">
-                Connected Materials, Coatings &amp; Gauges
+                Available Materials ({config.materials.length} selected)
               </h2>
               <p className="text-xs text-gray-500">
-                Enable one or more allowed materials. Only coatings and gauges explicitly configured as compatible in Shared Libraries can be selected.
+                Select which materials customers can choose for this product. Leave unchecked if the product does not offer material choices.
               </p>
             </div>
 
-            <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
               {(libs?.materials || []).map((mat) => {
                 const isSelected = selectedMaterialIds.has(mat.id);
-                const compatCoatingIds = compatibleCoatingIdsByMaterial.get(mat.id) || new Set<string>();
-                const compatGaugeIds = compatibleGaugeIdsByMaterial.get(mat.id) || new Set<string>();
-                const matCoatings = (libs?.coatings || []).filter((c) => compatCoatingIds.has(c.id));
-                const matGauges = (libs?.gauges || []).filter((g) => compatGaugeIds.has(g.id));
-
                 return (
                   <div
                     key={mat.id}
                     className={uiCx(
-                      'rounded-lg border p-3.5 transition-colors',
+                      'rounded-lg border p-3 transition-colors',
                       isSelected ? 'border-brand-red/40 bg-red-50/20' : 'border-gray-200 bg-white'
                     )}
                   >
-                    <div className="flex items-center justify-between">
-                      <AppCheckbox
-                        checked={isSelected}
-                        disabled={!canWrite}
-                        onChange={() => handleToggleMaterial(mat.id)}
-                        label={mat.name}
-                      />
-                      <span className="text-[11px] font-mono text-gray-400">{mat.code}</span>
-                    </div>
-
-                    {isSelected && (
-                      <div className="mt-3 pt-3 border-t border-gray-200 grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-2">
-                            Compatible Coatings ({matCoatings.length})
-                          </div>
-                          {matCoatings.length === 0 ? (
-                            <p className="text-xs text-amber-700">
-                              No coatings explicitly mapped to {mat.name} in Shared Libraries.
-                            </p>
-                          ) : (
-                            <div className="flex flex-wrap gap-2">
-                              {matCoatings.map((c) => {
-                                const checked = config.coatings.some(
-                                  (x) => x.material_id === mat.id && x.coating_id === c.id
-                                );
-                                return (
-                                  <button
-                                    key={c.id}
-                                    type="button"
-                                    disabled={!canWrite}
-                                    onClick={() => handleToggleCoating(mat.id, c.id)}
-                                    className={uiCx(
-                                      'px-2.5 py-1 rounded-md text-xs font-medium border transition-colors',
-                                      checked
-                                        ? 'bg-gray-900 text-white border-gray-900'
-                                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                                    )}
-                                  >
-                                    {c.name}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-
-                        <div>
-                          <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-2">
-                            Compatible Gauges ({matGauges.length})
-                          </div>
-                          {matGauges.length === 0 ? (
-                            <p className="text-xs text-amber-700">
-                              No gauges explicitly mapped to {mat.name} in Shared Libraries.
-                            </p>
-                          ) : (
-                            <div className="flex flex-wrap gap-2">
-                              {matGauges.map((g) => {
-                                const checked = config.gauges.some(
-                                  (x) => x.material_id === mat.id && x.gauge_id === g.id
-                                );
-                                return (
-                                  <button
-                                    key={g.id}
-                                    type="button"
-                                    disabled={!canWrite}
-                                    onClick={() => handleToggleGauge(mat.id, g.id)}
-                                    className={uiCx(
-                                      'px-2.5 py-1 rounded-md text-xs font-medium border transition-colors',
-                                      checked
-                                        ? 'bg-gray-900 text-white border-gray-900'
-                                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                                    )}
-                                  >
-                                    {g.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                    <AppCheckbox
+                      checked={isSelected}
+                      disabled={!canWrite}
+                      onChange={() => handleToggleMaterial(mat.id)}
+                      label={mat.name}
+                    />
                   </div>
                 );
               })}
               {(libs?.materials || []).length === 0 && (
-                <div className="text-xs text-gray-500">
-                  No materials configured in Shared Libraries yet.
+                <div className="col-span-full text-xs text-gray-500">
+                  No materials configured in Catalog Libraries yet.
                 </div>
               )}
             </div>
           </AppCard>
 
-          {/* 2. Connected Colour Selector (Cascadia / Shared Colour Library) */}
-          <AppCard className="p-5 space-y-4">
+          {/* 2. Available Colours */}
+          <AppCard bodyClassName="p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-gray-900">
-                  Compatible Colours ({config.colours.length} selected)
+                  Available Colours ({config.colours.length} selected)
                 </h2>
                 <p className="text-xs text-gray-500">
-                  Filtered automatically by your selected materials and coatings. Select an entire collection, then exclude individual colours as needed.
+                  Filtered automatically by the materials selected above. Choose which colours are offered for this product.
                 </p>
               </div>
               {canWrite && (
@@ -1488,48 +1537,31 @@ export default function MetalsProductEditor() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
               <AppInput
                 value={colourSearch}
                 onChange={(e) => setColourSearch(e.target.value)}
                 placeholder="Search colours..."
               />
-              <select className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none disabled:bg-gray-100"
+              <AppSelect
                 value={colourCollectionFilter}
                 onChange={(e) => setColourCollectionFilter(e.target.value)}
-              >
-                <option value="">All Collections</option>
-                {availableCollections.map((col) => (
-                  <option key={col} value={col}>
-                    {col}
-                  </option>
-                ))}
-              </select>
-              <select className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none disabled:bg-gray-100"
+                options={[
+                  { value: '', label: 'All Collections' },
+                  ...availableCollections.map((col) => ({ value: col, label: col })),
+                ]}
+              />
+              <AppSelect
                 value={colourMaterialFilter}
                 onChange={(e) => setColourMaterialFilter(e.target.value)}
-              >
-                <option value="">All Materials</option>
-                {(libs?.materials || []).map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-              <select className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none disabled:bg-gray-100"
-                value={colourCoatingFilter}
-                onChange={(e) => setColourCoatingFilter(e.target.value)}
-              >
-                <option value="">All Coatings</option>
-                {(libs?.coatings || []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: 'All Materials' },
+                  ...(libs?.materials || []).map((m) => ({ value: m.id, label: m.name })),
+                ]}
+              />
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 max-h-[360px] overflow-y-auto pr-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
               {compatibleColours.map((col) => {
                 const selected = selectedColourIds.has(col.id);
                 return (
@@ -1573,52 +1605,55 @@ export default function MetalsProductEditor() {
               })}
               {compatibleColours.length === 0 && (
                 <div className="col-span-full py-6 text-center text-xs text-gray-500">
-                  No compatible colours match the current material, coating, and filter selection.
+                  No colours match the selected materials and filters.
                 </div>
               )}
             </div>
           </AppCard>
 
-          {/* 3. Complete Administrative Option Builder */}
-          <AppCard className="p-5 space-y-4">
+          {/* 3. Sizes & Dimensions (Fixed List or Min–Max Range) */}
+          <AppCard bodyClassName="p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-gray-900">
-                  Product Option Builder ({config.option_definitions.length})
+                  Sizes &amp; Dimensions (
+                  {
+                    config.option_definitions.filter(
+                      (o) => o.option_type === 'preset_values' || o.option_type === 'variable_range'
+                    ).length
+                  }
+                  )
                 </h2>
                 <p className="text-xs text-gray-500">
-                  Configure variable numeric ranges (e.g. 10–100 in with step), preset values (e.g. 20, 50, 80 in), fixed values, library selections, or optional services.
+                  Offer either a list of fixed sizes (e.g. 20, 50, 80 in) or a custom range between a minimum and maximum size.
                 </p>
               </div>
               {canWrite && (
                 <div className="flex flex-wrap gap-1.5">
-                  <AppButton variant="secondary" size="sm" onClick={() => addOptionDefinition('variable_range')}>
-                    + Variable Range
-                  </AppButton>
                   <AppButton variant="secondary" size="sm" onClick={() => addOptionDefinition('preset_values')}>
-                    + Preset Values
+                    + Fixed Sizes (A, B, C)
                   </AppButton>
-                  <AppButton variant="secondary" size="sm" onClick={() => addOptionDefinition('fixed_value')}>
-                    + Fixed Value
-                  </AppButton>
-                  <AppButton variant="secondary" size="sm" onClick={() => addOptionDefinition('library_selection')}>
-                    + Library Selection
-                  </AppButton>
-                  <AppButton variant="secondary" size="sm" onClick={() => addOptionDefinition('optional_service')}>
-                    + Optional Service
+                  <AppButton variant="secondary" size="sm" onClick={() => addOptionDefinition('variable_range')}>
+                    + Size Range (Min to Max)
                   </AppButton>
                 </div>
               )}
             </div>
 
             <div className="space-y-3">
-              {config.option_definitions.map((opt, idx) => (
+              {config.option_definitions.map((opt, idx) => {
+                if (opt.option_type !== 'preset_values' && opt.option_type !== 'variable_range') {
+                  return null;
+                }
+                return (
                 <div key={idx} className="border border-gray-200 rounded-lg p-4 bg-gray-50/50 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <AppBadge variant="info">{opt.option_type.replace('_', ' ')}</AppBadge>
+                      <AppBadge variant="info">
+                        {opt.option_type === 'preset_values' ? 'Fixed Sizes' : 'Size Range'}
+                      </AppBadge>
                       <span className="text-xs font-semibold text-gray-900">
-                        {opt.label || opt.code}
+                        {opt.label || 'Untitled Size Rule'}
                       </span>
                     </div>
                     {canWrite && (
@@ -1641,25 +1676,28 @@ export default function MetalsProductEditor() {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">Label *</label>
+                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                        Size Name *
+                      </label>
                       <AppInput
                         value={opt.label}
                         disabled={!canWrite}
-                        onChange={(e) => updateOptionDef(idx, { label: e.target.value })}
+                        placeholder="e.g. Length or Width"
+                        onChange={(e) => {
+                          const nextLabel = e.target.value;
+                          updateOptionDef(idx, {
+                            label: nextLabel,
+                            code: slugifyClient(nextLabel) || opt.code,
+                          });
+                        }}
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">Code *</label>
-                      <AppInput
-                        value={opt.code}
-                        disabled={!canWrite}
-                        onChange={(e) => updateOptionDef(idx, { code: slugifyClient(e.target.value) })}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">Unit (e.g. in, ft)</label>
+                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                        Unit (e.g. in, ft, mm)
+                      </label>
                       <AppInput
                         value={opt.unit_code || ''}
                         disabled={!canWrite}
@@ -1852,17 +1890,20 @@ export default function MetalsProductEditor() {
                     </div>
                   )}
                 </div>
-              ))}
-              {config.option_definitions.length === 0 && (
+                );
+              })}
+              {config.option_definitions.filter(
+                (o) => o.option_type === 'preset_values' || o.option_type === 'variable_range'
+              ).length === 0 && (
                 <div className="text-xs text-gray-500 text-center py-6 border border-dashed border-gray-300 rounded-lg">
-                  No custom option definitions added yet. Use the buttons above to add variable ranges, preset values, or fixed dimensions.
+                  No size options added yet. Use the buttons above to add Fixed Sizes (A, B, C) or a Size Range (Min to Max).
                 </div>
               )}
             </div>
           </AppCard>
 
           {/* 4. Optional Services */}
-          <AppCard className="p-5 space-y-3">
+          <AppCard bodyClassName="p-5 space-y-3">
             <div>
               <h2 className="text-sm font-bold text-gray-900">Optional Fabrication Services</h2>
               <p className="text-xs text-gray-500">
@@ -1901,7 +1942,7 @@ export default function MetalsProductEditor() {
 
       {/* TAB 5: SALES MODE & COMMERCIAL SETTINGS (Progressive Complexity) */}
       {activeTab === 'commercial' && (
-        <AppCard className="p-5 space-y-5">
+        <AppCard bodyClassName="p-5 space-y-5">
           <div>
             <h2 className="text-sm font-bold text-gray-900 mb-2">Sales Mode</h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1915,12 +1956,12 @@ export default function MetalsProductEditor() {
                   {
                     id: 'standard_fixed',
                     title: 'Standard Fixed',
-                    desc: 'Standard catalog item configured for future Phase 3C fixed pricing.',
+                    desc: 'Standard item with a fixed price (pricing rules connect in Phase 3C).',
                   },
                   {
                     id: 'configurable',
                     title: 'Configurable',
-                    desc: 'Uses material, gauge, coating, colour, and dimension rules for Phase 3B/3C.',
+                    desc: 'Customers choose only from the Materials, Colours, and Sizes enabled for this product (per-option pricing in Phase 3C).',
                   },
                 ] as const
               ).map((m) => (
@@ -1957,39 +1998,40 @@ export default function MetalsProductEditor() {
                   <label className="block text-xs font-semibold text-gray-700 mb-1">
                     Default Unit of Measure (UOM)
                   </label>
-                  <select className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none disabled:bg-gray-100"
+                  <AppSelect
                     value={defaultUomCode}
                     disabled={!canWrite}
                     onChange={(e) => {
                       setDefaultUomCode(e.target.value);
                       markDirty();
                     }}
-                  >
-                    <option value="">Select UOM...</option>
-                    {(libs?.uoms || []).map((u) => (
-                      <option key={u.id} value={u.code}>
-                        {u.label} {u.symbol ? `(${u.symbol})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: '', label: 'Select UOM...' },
+                      ...(libs?.uoms || []).map((u) => ({
+                        value: u.code,
+                        label: `${u.label}${u.symbol ? ` (${u.symbol})` : ''}`,
+                      })),
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 mb-1">
                     Availability Status
                   </label>
-                  <select className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none disabled:bg-gray-100"
+                  <AppSelect
                     value={availabilityStatus}
                     disabled={!canWrite}
                     onChange={(e) => {
                       setAvailabilityStatus(e.target.value as AvailabilityStatus);
                       markDirty();
                     }}
-                  >
-                    <option value="in_stock">In Stock</option>
-                    <option value="made_to_order">Made to Order</option>
-                    <option value="special_order">Special Order</option>
-                    <option value="discontinued">Discontinued</option>
-                  </select>
+                    options={[
+                      { value: 'in_stock', label: 'In Stock' },
+                      { value: 'made_to_order', label: 'Made to Order' },
+                      { value: 'special_order', label: 'Special Order' },
+                      { value: 'discontinued', label: 'Discontinued' },
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 mb-1">
@@ -2088,7 +2130,7 @@ export default function MetalsProductEditor() {
       {activeTab === 'publish' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-7 space-y-4">
-            <AppCard className="p-5 space-y-4">
+            <AppCard bodyClassName="p-5 space-y-4">
               <h2 className="text-sm font-bold text-gray-900">Publication Readiness &amp; Validation</h2>
 
               {(product?.validation?.invalid_errors?.length || 0) > 0 ? (
@@ -2154,7 +2196,7 @@ export default function MetalsProductEditor() {
 
           {/* Public Catalog Card Preview */}
           <div className="lg:col-span-5">
-            <AppCard className="p-5 space-y-3">
+            <AppCard bodyClassName="p-5 space-y-3">
               <div className="text-xs font-bold uppercase tracking-wider text-gray-500">
                 Public Catalog Card Preview
               </div>
@@ -2190,6 +2232,10 @@ export default function MetalsProductEditor() {
           </div>
         </div>
       )}
-    </div>
+        </div>
+      )}
+    </AppModal>
   );
 }
+
+export default MetalsProductEditorModal;
