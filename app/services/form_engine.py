@@ -42,10 +42,7 @@ ALL_TEMPLATE_CATEGORIES = SAFETY_TEMPLATE_CATEGORIES | {EMPLOYEE_REVIEW_CATEGORY
 FIELDWORK_TECHNICAL_PHOTO_FOLDER_NAMES = frozenset(
     {
         "Invoice Photos",
-        "Unused Extra Invoicing Photos",
         "Proposal Photos",
-        "Unused Extra Proposal Photos",
-        "Photos for Additional Recommendations",
     }
 )
 

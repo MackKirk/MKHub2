@@ -6,11 +6,11 @@ Source of truth: Official Cascadia Metals "Colour Selection Guide — Edition 20
 Contains 104 official catalogue swatches across 7 sections:
   - Page 2: Signature Colours — PVDF (Prepainted Steel) [23 swatches, with printed SRI]
   - Page 2: Signature Colours — PVDF (Prepainted Aluminum) [6 swatches]
-  - Page 3: Classic Colours — SMP (Prepainted Steel) [43 swatches; Appliance White noted as Polyester]
+  - Page 3: Classic Colours — SMP (Prepainted Steel) [43 swatches; Appliance White noted as Polyester finish]
   - Page 4: Printed Series — PVDF (Steel) [16 swatches]
   - Page 4: Printed Series — SMP (Steel) [6 swatches]
   - Page 5: TEX Series — SMP (Prepainted Textured Steel) [6 swatches]
-  - Page 5: RHEINZINK — Zinc (prePATINA & GRANUM EXTRA) [4 swatches]
+  - Page 5: RHEINZINK — Zinc coating (materials: prePATINA & GRANUM EXTRA) [4 swatches]
 
 Guarantees:
   - NEVER writes to the database unless --apply is explicitly passed (safe dry-run by default).
@@ -74,32 +74,65 @@ class CascadiaSwatchSpec:
     def source_reference(self) -> str:
         return f"Cascadia Metals Colour Selection Guide 2026 (p.{self.page}, {self.collection})"
 
+    def legacy_import_keys(self) -> List[str]:
+        """Previous import_keys before hierarchy correction (for idempotent rematch)."""
+        coll = _slug(self.collection)
+        name = _slug(self.name)
+        keys: List[str] = []
+        if self.collection == "Classic Colours" and self.name == "Appliance White":
+            keys.append(f"cascadia-2026:prepainted-steel:polyester:{coll}:{name}")
+        if self.collection == "Printed Series":
+            keys.append(f"cascadia-2026:prepainted-steel:{self.coating_code}:{coll}:{name}")
+        if self.collection == "TEX Series":
+            keys.append(f"cascadia-2026:prepainted-steel:smp-textured:{coll}:{name}")
+        if self.collection == "RHEINZINK":
+            if self.material_code == "prepatina":
+                keys.append(f"cascadia-2026:zinc:rheinzink-prepatina:{coll}:{name}")
+            elif self.material_code == "granum-extra":
+                keys.append(f"cascadia-2026:zinc:rheinzink-granum-extra:{coll}:{name}")
+        return keys
+
 
 CASCADIA_MATERIALS = [
     ("prepainted-steel", "Prepainted Steel", "Cascadia Metals prepainted steel substrate", 10),
     ("prepainted-aluminum", "Prepainted Aluminum", "Cascadia Metals prepainted aluminum substrate", 20),
-    ("zinc", "Zinc (RHEINZINK)", "RHEINZINK architectural titanium-zinc", 30),
+    ("steel", "Steel", "Cascadia Metals Printed Series steel substrate", 30),
+    (
+        "prepainted-textured-steel",
+        "Prepainted Textured Steel",
+        "Cascadia Metals TEX Series textured steel substrate",
+        40,
+    ),
+    ("prepatina", "prePATINA", "RHEINZINK prePATINA zinc material", 50),
+    ("granum-extra", "GRANUM EXTRA", "RHEINZINK GRANUM EXTRA zinc material", 60),
 ]
 
 CASCADIA_COATINGS = [
     ("pvdf", "PVDF", "Cascadia Metals", "PVDF (40-Year Limited Warranty)", 10),
     ("smp", "SMP", "Cascadia Metals", "SMP (40-Year Limited Warranty)", 20),
-    ("polyester", "Polyester", "Cascadia Metals", "Polyester (Appliance White)", 30),
-    ("smp-textured", "SMP Textured (TEX Series)", "Cascadia Metals", "Textured SMP", 40),
-    ("rheinzink-prepatina", "RHEINZINK prePATINA", "RHEINZINK", "prePATINA", 50),
-    ("rheinzink-granum-extra", "RHEINZINK GRANUM EXTRA", "RHEINZINK", "GRANUM EXTRA", 60),
+    ("zinc", "Zinc", "RHEINZINK", "Architectural zinc", 30),
 ]
 
-# Explicit material <-> coating compatibility strictly from the 2026 PDF (no invented gauges!)
+# Explicit material <-> coating compatibility from the Cascadia catalogue hierarchy
 CASCADIA_MATERIAL_COATINGS = [
     ("prepainted-steel", "pvdf"),
     ("prepainted-steel", "smp"),
-    ("prepainted-steel", "polyester"),
-    ("prepainted-steel", "smp-textured"),
     ("prepainted-aluminum", "pvdf"),
-    ("zinc", "rheinzink-prepatina"),
-    ("zinc", "rheinzink-granum-extra"),
+    ("steel", "pvdf"),
+    ("steel", "smp"),
+    ("prepainted-textured-steel", "smp"),
+    ("prepatina", "zinc"),
+    ("granum-extra", "zinc"),
 ]
+
+# Legacy library rows from the previous (incorrect) hierarchy — deactivated after remap.
+OBSOLETE_MATERIAL_CODES = ("zinc",)
+OBSOLETE_COATING_CODES = (
+    "polyester",
+    "smp-textured",
+    "rheinzink-prepatina",
+    "rheinzink-granum-extra",
+)
 
 # Normalized page-grid swatch crop rectangles (x0, y0, w, h, dx, dy) at 1275x1650 (150 DPI)
 # Fractions of page width/height so extraction is DPI-independent.
@@ -197,14 +230,13 @@ def build_cascadia_2026_manifest() -> List[CascadiaSwatchSpec]:
         "Slate Blue", "Heron Blue", "Labrador Blue",
     ]
     for idx, name in enumerate(p3_classic):
-        coating = "polyester" if name == "Appliance White" else "smp"
         note = "Polyester finish per 2026 guide" if name == "Appliance White" else None
         items.append(
             CascadiaSwatchSpec(
                 name=name,
                 collection="Classic Colours",
                 material_code="prepainted-steel",
-                coating_code=coating,
+                coating_code="smp",
                 page=3,
                 section_key="p3_smp_steel",
                 row_idx=idx // 5,
@@ -226,7 +258,7 @@ def build_cascadia_2026_manifest() -> List[CascadiaSwatchSpec]:
             CascadiaSwatchSpec(
                 name=name,
                 collection="Printed Series",
-                material_code="prepainted-steel",
+                material_code="steel",
                 coating_code="pvdf",
                 page=4,
                 section_key="p4_printed_pvdf",
@@ -244,7 +276,7 @@ def build_cascadia_2026_manifest() -> List[CascadiaSwatchSpec]:
             CascadiaSwatchSpec(
                 name=name,
                 collection="Printed Series",
-                material_code="prepainted-steel",
+                material_code="steel",
                 coating_code="smp",
                 page=4,
                 section_key="p4_printed_smp",
@@ -262,8 +294,8 @@ def build_cascadia_2026_manifest() -> List[CascadiaSwatchSpec]:
             CascadiaSwatchSpec(
                 name=name,
                 collection="TEX Series",
-                material_code="prepainted-steel",
-                coating_code="smp-textured",
+                material_code="prepainted-textured-steel",
+                coating_code="smp",
                 page=5,
                 section_key="p5_tex_smp",
                 row_idx=idx // 5,
@@ -273,20 +305,20 @@ def build_cascadia_2026_manifest() -> List[CascadiaSwatchSpec]:
             )
         )
 
-    # Page 5 — RHEINZINK: Zinc (prePATINA & GRANUM EXTRA) [4 swatches]
+    # Page 5 — RHEINZINK: Zinc coating (materials prePATINA & GRANUM EXTRA) [4 swatches]
     p5_zinc = [
-        ("Blue Grey", "rheinzink-prepatina", "prePATINA"),
-        ("Graphite Grey", "rheinzink-prepatina", "prePATINA"),
-        ("Basalte", "rheinzink-granum-extra", "GRANUM EXTRA"),
-        ("Granite", "rheinzink-granum-extra", "GRANUM EXTRA"),
+        ("Blue Grey", "prepatina", "RHEINZINK prePATINA"),
+        ("Graphite Grey", "prepatina", "RHEINZINK prePATINA"),
+        ("Basalte", "granum-extra", "RHEINZINK GRANUM EXTRA"),
+        ("Granite", "granum-extra", "RHEINZINK GRANUM EXTRA"),
     ]
-    for idx, (name, coating, note) in enumerate(p5_zinc):
+    for idx, (name, material_code, note) in enumerate(p5_zinc):
         items.append(
             CascadiaSwatchSpec(
                 name=name,
                 collection="RHEINZINK",
-                material_code="zinc",
-                coating_code=coating,
+                material_code=material_code,
+                coating_code="zinc",
                 page=5,
                 section_key="p5_rheinzink",
                 row_idx=0,
@@ -393,6 +425,9 @@ def run_import(
         "colours_created": 0,
         "colours_updated": 0,
         "colours_unchanged": 0,
+        "colours_remapped": 0,
+        "obsolete_materials_deactivated": 0,
+        "obsolete_coatings_deactivated": 0,
         "warnings": warnings,
     }
 
@@ -401,8 +436,20 @@ def run_import(
         m.code: m for m in db.query(MetalsMaterial).all()
     }
     for code, name, desc, sort_idx in CASCADIA_MATERIALS:
-        if code in mat_by_code:
+        existing_mat = mat_by_code.get(code)
+        if existing_mat is not None:
             stats["materials_existing"] += 1
+            if apply and (
+                existing_mat.name != name
+                or existing_mat.description != desc
+                or existing_mat.sort_index != sort_idx
+                or not existing_mat.is_active
+            ):
+                existing_mat.name = name
+                existing_mat.description = desc
+                existing_mat.sort_index = sort_idx
+                existing_mat.is_active = True
+                existing_mat.updated_at = now
         else:
             stats["materials_created"] += 1
             if apply:
@@ -423,8 +470,22 @@ def run_import(
         c.code: c for c in db.query(MetalsCoating).all()
     }
     for code, name, supplier, finish_type, sort_idx in CASCADIA_COATINGS:
-        if code in coat_by_code:
+        existing_coat = coat_by_code.get(code)
+        if existing_coat is not None:
             stats["coatings_existing"] += 1
+            if apply and (
+                existing_coat.name != name
+                or existing_coat.supplier != supplier
+                or existing_coat.finish_type != finish_type
+                or existing_coat.sort_index != sort_idx
+                or not existing_coat.is_active
+            ):
+                existing_coat.name = name
+                existing_coat.supplier = supplier
+                existing_coat.finish_type = finish_type
+                existing_coat.sort_index = sort_idx
+                existing_coat.is_active = True
+                existing_coat.updated_at = now
         else:
             stats["coatings_created"] += 1
             if apply:
@@ -466,13 +527,29 @@ def run_import(
 
     existing_colours = {c.import_key: c for c in db.query(MetalsColour).all()}
 
+    def _find_existing_colour(spec: CascadiaSwatchSpec):
+        hit = existing_colours.get(spec.import_key)
+        if hit is not None:
+            return hit, False
+        for legacy_key in spec.legacy_import_keys():
+            hit = existing_colours.get(legacy_key)
+            if hit is not None:
+                return hit, True
+        return None, False
+
     for sort_idx, spec in enumerate(manifest, start=1):
         m_obj = mat_by_code.get(spec.material_code)
         c_obj = coat_by_code.get(spec.coating_code)
+        # Swatch extraction dict may still use legacy keys when PDF crops are keyed that way
         png_bytes = swatches.get(spec.import_key)
+        if png_bytes is None:
+            for legacy_key in spec.legacy_import_keys():
+                png_bytes = swatches.get(legacy_key)
+                if png_bytes is not None:
+                    break
         needs_review = png_bytes is None
 
-        existing = existing_colours.get(spec.import_key)
+        existing, remapped = _find_existing_colour(spec)
         if existing is None:
             stats["colours_created"] += 1
             if apply:
@@ -512,8 +589,11 @@ def run_import(
                     col.swatch_image_url = f"/public/metals/catalog/colours/{col.id}/swatch?v={fo_id}"
                 existing_colours[spec.import_key] = col
         else:
+            old_key = existing.import_key
             changed = (
-                existing.name != spec.name
+                remapped
+                or existing.import_key != spec.import_key
+                or existing.name != spec.name
                 or existing.collection != spec.collection
                 or existing.sri_value != spec.sri_value
                 or existing.finish_note != spec.finish_note
@@ -524,7 +604,12 @@ def run_import(
             )
             if changed:
                 stats["colours_updated"] += 1
+                if remapped or existing.import_key != spec.import_key:
+                    stats["colours_remapped"] += 1
                 if apply:
+                    if old_key in existing_colours and old_key != spec.import_key:
+                        existing_colours.pop(old_key, None)
+                    existing.import_key = spec.import_key
                     existing.name = spec.name
                     existing.collection = spec.collection
                     existing.sri_value = spec.sri_value
@@ -547,8 +632,25 @@ def run_import(
                         existing.swatch_image_url = f"/public/metals/catalog/colours/{existing.id}/swatch?v={fo.id}"
                         existing.needs_swatch_review = False
                     existing.updated_at = now
+                    existing_colours[spec.import_key] = existing
             else:
                 stats["colours_unchanged"] += 1
+
+    # Deactivate obsolete materials/coatings from the previous hierarchy
+    for code in OBSOLETE_MATERIAL_CODES:
+        row = mat_by_code.get(code)
+        if row is not None and row.is_active:
+            stats["obsolete_materials_deactivated"] += 1
+            if apply:
+                row.is_active = False
+                row.updated_at = now
+    for code in OBSOLETE_COATING_CODES:
+        row = coat_by_code.get(code)
+        if row is not None and row.is_active:
+            stats["obsolete_coatings_deactivated"] += 1
+            if apply:
+                row.is_active = False
+                row.updated_at = now
 
     if apply:
         db.commit()

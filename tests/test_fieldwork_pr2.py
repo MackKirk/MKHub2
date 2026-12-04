@@ -79,7 +79,7 @@ class FieldworkSettingsTests(unittest.TestCase):
         s = fw._settings_from_template(tpl, SITE_ASSESSMENT_CATEGORY)
         self.assertFalse(s["require_final_comments"])
         self.assertEqual(s["require_min_photos"], 2)
-        self.assertEqual(s["default_pictures_folder"], "Unused Extra Proposal Photos")
+        self.assertEqual(s["default_pictures_folder"], "Proposal Photos")
 
     def test_invalid_folder_falls_back(self):
         name = fw._normalize_pictures_folder("Not A Real Folder", kind=WORK_REPORT_CATEGORY)
@@ -110,6 +110,12 @@ class FormTemplateFieldworkSettingsNormalizeTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             ft._normalize_fieldwork_settings({"default_pictures_folder": "Random Folder"})
         self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_remaps_legacy_pictures_folder(self):
+        out = ft._normalize_fieldwork_settings(
+            {"default_pictures_folder": "Unused Extra Invoicing Photos"}
+        )
+        self.assertEqual(out["default_pictures_folder"], "Invoice Photos")
 
 
 class PhraseSnapshotResolutionTests(unittest.TestCase):

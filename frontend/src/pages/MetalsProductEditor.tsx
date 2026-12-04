@@ -14,8 +14,6 @@ import {
   FileText,
   Globe,
   Image as ImageIcon,
-  Package,
-  Plus,
   RotateCcw,
   Save,
   Star,
@@ -31,6 +29,11 @@ import {
   METALS_CATALOG_READ,
   METALS_CATALOG_WRITE,
 } from '@/lib/productScope';
+import {
+  buildColourCatalogTree,
+  filterColoursForCatalogSearch,
+  type ColourCatalogPath,
+} from '@/lib/metalsColourCatalog';
 import {
   type AvailabilityStatus,
   type CatalogCategory,
@@ -52,15 +55,19 @@ import {
   AppButton,
   AppCard,
   AppCheckbox,
+  AppChoiceCards,
   AppFileUpload,
+  AppFormModal,
   AppInput,
-  AppModal,
   AppSelect,
+  AppTabs,
   AppTextarea,
-  getAppTabButtonClassName,
+  uiBorders,
   uiCx,
-  uiPageHeader,
+  uiLayout,
+  uiRadius,
   uiSpacing,
+  uiTypography,
 } from '@/components/ui';
 
 const MEDIA_UPLOAD_ACCEPT = 'image/*,.pdf,.dwg,.dxf,.step,.stp,application/pdf';
@@ -84,42 +91,50 @@ function inferMediaKind(file: File): MediaKind | null {
   return null;
 }
 
-type TabId = 'general' | 'media' | 'specs' | 'options' | 'commercial' | 'publish';
+type TabId = 'general' | 'media' | 'options' | 'commercial' | 'publish';
 
 const TABS: { id: TabId; label: string }[] = [
   { id: 'general', label: '1. General' },
   { id: 'media', label: '2. Media & Docs' },
-  { id: 'specs', label: '3. Specs' },
-  { id: 'options', label: '4. Options' },
-  { id: 'commercial', label: '5. Commercial' },
-  { id: 'publish', label: '6. Publish' },
+  { id: 'options', label: '3. Options' },
+  { id: 'commercial', label: '4. Commercial' },
+  { id: 'publish', label: '5. Publish' },
 ];
 
-type SpecRow = { key: string; value: string };
-
-function specsObjectToRows(specs?: Record<string, unknown> | null): SpecRow[] {
-  if (!specs || typeof specs !== 'object') return [];
-  return Object.entries(specs).map(([k, v]) => ({
-    key: k,
-    value: Array.isArray(v) ? v.map(String).join(', ') : String(v ?? ''),
-  }));
+function specValueToInput(value: unknown): string {
+  if (value == null || value === '') return '';
+  if (Array.isArray(value)) return value.map(String).join(', ');
+  return String(value);
 }
 
-function specRowsToObject(rows: SpecRow[]): Record<string, unknown> {
+function parseCommaList(raw: string): string[] | null {
+  const parts = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length ? parts : null;
+}
+
+/** Build specs JSON from fixed General fields only (drops any other keys). */
+function buildFixedSpecs(
+  gauges: string,
+  coverage: string,
+  notes: string
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const r of rows) {
-    const k = r.key.trim();
-    if (!k) continue;
-    const raw = r.value.trim();
-    if (raw.includes(',')) {
-      out[k] = raw
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    } else {
-      out[k] = raw;
-    }
+  const gaugeList = parseCommaList(gauges);
+  if (gaugeList) out.gauges = gaugeList;
+  const coverageRaw = coverage.trim();
+  if (coverageRaw) {
+    out.coverage = coverageRaw.includes(',')
+      ? coverageRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : coverageRaw;
   }
+  const notesRaw = notes.trim();
+  if (notesRaw) out.notes = notesRaw;
   return out;
 }
 
@@ -166,15 +181,15 @@ export function MetalsProductEditorModal({
   const [allowCustomNotes, setAllowCustomNotes] = useState(true);
   const [customRequestLabel, setCustomRequestLabel] = useState('');
 
-  // Structured Technical Specs state
-  const [specRows, setSpecRows] = useState<SpecRow[]>([]);
+  // Fixed optional technical specs (shown on website)
+  const [specGauges, setSpecGauges] = useState('');
+  const [specCoverage, setSpecCoverage] = useState('');
+  const [specNotes, setSpecNotes] = useState('');
 
   // Connected Configuration & Option Builder state
   const [config, setConfig] = useState<ProductConfiguration>(EMPTY_CONFIGURATION);
   const [colourSearch, setColourSearch] = useState('');
-  const [colourCollectionFilter, setColourCollectionFilter] = useState('');
-  const [colourMaterialFilter, setColourMaterialFilter] = useState('');
-  const [colourCoatingFilter, setColourCoatingFilter] = useState('');
+  const [colourPath, setColourPath] = useState<Partial<ColourCatalogPath>>({});
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
 
   const { data: me } = useQuery({
@@ -244,12 +259,12 @@ export function MetalsProductEditorModal({
       setAvailabilityStatus('made_to_order');
       setAllowCustomNotes(true);
       setCustomRequestLabel('');
-      setSpecRows([]);
+      setSpecGauges('');
+      setSpecCoverage('');
+      setSpecNotes('');
       setConfig(EMPTY_CONFIGURATION);
       setColourSearch('');
-      setColourCollectionFilter('');
-      setColourMaterialFilter('');
-      setColourCoatingFilter('');
+      setColourPath({});
       setSelectedTemplateId('');
       setDirty(false);
     }
@@ -275,7 +290,9 @@ export function MetalsProductEditorModal({
     setAvailabilityStatus((product.availability_status as AvailabilityStatus) || 'made_to_order');
     setAllowCustomNotes(product.allow_custom_request_notes ?? true);
     setCustomRequestLabel(product.custom_request_label || '');
-    setSpecRows(specsObjectToRows(product.specs));
+    setSpecGauges(specValueToInput(product.specs?.gauges));
+    setSpecCoverage(specValueToInput(product.specs?.coverage));
+    setSpecNotes(specValueToInput(product.specs?.notes));
     setConfig(product.configuration || EMPTY_CONFIGURATION);
     setDirty(false);
   }, [open, product, isNew]);
@@ -325,47 +342,101 @@ export function MetalsProductEditorModal({
     [config.colours]
   );
 
-  const selectedServiceIds = useMemo(
-    () => new Set(config.optional_services.map((s) => s.service_id)),
-    [config.optional_services]
-  );
+;
 
-  // Filter colours by allowed materials, allowed coatings, and UI search/collection filters
+  // Filter colours by product materials/coatings, then optional search
   const compatibleColours = useMemo(() => {
     const all = libs?.colours || [];
-    return all.filter((col) => {
+    const scoped = all.filter((col) => {
       if (selectedMaterialIds.size > 0 && col.material_id && !selectedMaterialIds.has(col.material_id)) {
         return false;
       }
       if (selectedCoatingIds.size > 0 && col.coating_id && !selectedCoatingIds.has(col.coating_id)) {
         return false;
       }
-      if (colourMaterialFilter && col.material_id !== colourMaterialFilter) return false;
-      if (colourCoatingFilter && col.coating_id !== colourCoatingFilter) return false;
-      if (colourCollectionFilter && col.collection !== colourCollectionFilter) return false;
-      if (colourSearch.trim()) {
-        const q = colourSearch.trim().toLowerCase();
-        const hay = `${col.name} ${col.collection || ''} ${col.supplier || ''} ${col.finish_note || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
       return true;
     });
-  }, [
-    libs,
-    selectedMaterialIds,
-    selectedCoatingIds,
-    colourMaterialFilter,
-    colourCoatingFilter,
-    colourCollectionFilter,
-    colourSearch,
-  ]);
+    return filterColoursForCatalogSearch(
+      scoped,
+      colourSearch,
+      libs?.materials || [],
+      libs?.coatings || []
+    );
+  }, [libs, selectedMaterialIds, selectedCoatingIds, colourSearch]);
 
-  const availableCollections = useMemo(() => {
-    const set = new Set<string>();
-    for (const c of libs?.colours || []) {
-      if (c.collection) set.add(c.collection);
+  const colourTree = useMemo(
+    () =>
+      buildColourCatalogTree(
+        compatibleColours,
+        libs?.materials || [],
+        libs?.coatings || []
+      ),
+    [compatibleColours, libs]
+  );
+
+  useEffect(() => {
+    if (!colourTree.suppliers.length) {
+      setColourPath({});
+      return;
     }
-    return Array.from(set).sort();
+    setColourPath((prev) => {
+      const showSupplier = colourTree.suppliers.length > 1;
+      const supplierNode =
+        (showSupplier
+          ? colourTree.suppliers.find((s) => s.key === prev.supplier)
+          : null) || colourTree.suppliers[0];
+      const collectionNode =
+        supplierNode.collections.find((c) => c.key === prev.collection) ||
+        supplierNode.collections[0];
+      if (!collectionNode) return { supplier: supplierNode.key };
+      const coatingNode =
+        collectionNode.coatings.find((c) => c.key === prev.coatingId) ||
+        collectionNode.coatings[0];
+      if (!coatingNode) {
+        return { supplier: supplierNode.key, collection: collectionNode.key };
+      }
+      const materialNode =
+        coatingNode.materials.find((m) => m.key === prev.materialId) ||
+        coatingNode.materials[0];
+      if (!materialNode) {
+        return {
+          supplier: supplierNode.key,
+          collection: collectionNode.key,
+          coatingId: coatingNode.key,
+        };
+      }
+      return {
+        supplier: supplierNode.key,
+        collection: collectionNode.key,
+        coatingId: coatingNode.key,
+        materialId: materialNode.key,
+      };
+    });
+  }, [colourTree]);
+
+  const colourSupplierNode = colourTree.suppliers.find((s) => s.key === colourPath.supplier);
+  const colourCollectionNode = colourSupplierNode?.collections.find(
+    (c) => c.key === colourPath.collection
+  );
+  const colourCoatingNode = colourCollectionNode?.coatings.find(
+    (c) => c.key === colourPath.coatingId
+  );
+  const colourMaterialNode = colourCoatingNode?.materials.find(
+    (m) => m.key === colourPath.materialId
+  );
+  const colourLeafList = colourMaterialNode?.colours || [];
+  const showColourSupplierStep = colourTree.suppliers.length > 1;
+
+  const materialNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of libs?.materials || []) map.set(m.id, m.name);
+    return map;
+  }, [libs]);
+
+  const coatingNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of libs?.coatings || []) map.set(c.id, c.name);
+    return map;
   }, [libs]);
 
   // Validation badges per tab
@@ -373,7 +444,6 @@ export function MetalsProductEditorModal({
     const map: Record<TabId, { errors: number; warnings: number }> = {
       general: { errors: 0, warnings: 0 },
       media: { errors: 0, warnings: 0 },
-      specs: { errors: 0, warnings: 0 },
       options: { errors: 0, warnings: 0 },
       commercial: { errors: 0, warnings: 0 },
       publish: { errors: 0, warnings: 0 },
@@ -462,7 +532,7 @@ export function MetalsProductEditorModal({
         sort_index: parseInt(sortIndex, 10) || 0,
         short_description: shortDescription.trim() || null,
         description: description.trim() || null,
-        specs: specRowsToObject(specRows),
+        specs: buildFixedSpecs(specGauges, specCoverage, specNotes),
         sales_mode: salesMode,
         default_uom_code: salesMode === 'quote_only' ? null : defaultUomCode || null,
         min_order_qty: salesMode === 'quote_only' || !minOrderQty ? null : Number(minOrderQty),
@@ -700,7 +770,7 @@ export function MetalsProductEditorModal({
   function handleSelectAllVisibleColours() {
     setConfig((prev) => {
       const existing = new Set(prev.colours.map((c) => c.colour_id));
-      const added = compatibleColours
+      const added = colourLeafList
         .filter((c) => !existing.has(c.id))
         .map((c, idx) => ({
           colour_id: c.id,
@@ -713,24 +783,11 @@ export function MetalsProductEditorModal({
   }
 
   function handleDeselectVisibleColours() {
-    const visibleIds = new Set(compatibleColours.map((c) => c.id));
+    const visibleIds = new Set(colourLeafList.map((c) => c.id));
     setConfig((prev) => ({
       ...prev,
       colours: prev.colours.filter((c) => !visibleIds.has(c.colour_id)),
     }));
-    markDirty();
-  }
-
-  function handleToggleService(serviceId: string) {
-    setConfig((prev) => {
-      const exists = prev.optional_services.some((s) => s.service_id === serviceId);
-      return {
-        ...prev,
-        optional_services: exists
-          ? prev.optional_services.filter((s) => s.service_id !== serviceId)
-          : [...prev.optional_services, { service_id: serviceId, is_default: false, sort_index: prev.optional_services.length }],
-      };
-    });
     markDirty();
   }
 
@@ -796,8 +853,9 @@ export function MetalsProductEditorModal({
         library_type: 'colour',
       },
       optional_service: {
+        // Kept for OptionType exhaustiveness; not offered in the UI.
         code: `service_${idx + 1}`,
-        label: 'Protective Film',
+        label: 'Optional Service',
         data_type: 'boolean',
         is_required: false,
       },
@@ -965,196 +1023,189 @@ export function MetalsProductEditorModal({
   const isArchived = product?.lifecycle_status === 'archived';
   const categories = catData?.items || [];
 
+  const modalTitle = name || (isNew ? 'New Catalog Product' : 'Untitled Product');
+  const modalDescription = isNew
+    ? 'Fill General details and click Create Draft to unlock media, options, and publishing.'
+    : 'Configure product details, photos, options, and website visibility.';
+
+  const modalFooter = (
+    <div className={uiCx(uiLayout.actionsRow, 'w-full justify-end')}>
+      <AppButton variant="secondary" size="sm" onClick={() => void handleClose()}>
+        Close
+      </AppButton>
+      {!isNew && canWrite && (
+        <AppButton variant="secondary" size="sm" disabled={saving} onClick={handleDuplicate}>
+          <Copy className="w-3.5 h-3.5 mr-1.5" />
+          Duplicate
+        </AppButton>
+      )}
+      {canWrite && (
+        <AppButton variant="primary" size="sm" disabled={saving} onClick={handleSaveDraft}>
+          <Save className="w-3.5 h-3.5 mr-1.5" />
+          {isNew ? 'Create Draft' : 'Save Draft'}
+        </AppButton>
+      )}
+      {!isNew && canPublish && !isArchived && (
+        <AppButton
+          variant={product?.is_published ? 'secondary' : 'primary'}
+          size="sm"
+          disabled={saving}
+          onClick={handlePublishToggle}
+        >
+          <Globe className="w-3.5 h-3.5 mr-1.5" />
+          {product?.is_published ? 'Unpublish' : 'Publish'}
+        </AppButton>
+      )}
+    </div>
+  );
+
   return (
-    <AppModal
+    <AppFormModal
       open={open}
       onClose={() => void handleClose()}
+      layout="detail"
       size="lg"
       dialogClassName="!max-w-5xl"
-      bodyClassName="bg-gray-50"
-      headerContent={
-        <div className="flex items-center gap-3 min-w-0">
-          <div className={uiPageHeader.iconTile}>
-            <Package className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-gray-900 truncate">
-                {name || (isNew ? 'New Catalog Product' : 'Untitled Product')}
-              </h2>
-              <AppBadge
-                variant={
-                  salesMode === 'configurable'
-                    ? 'info'
-                    : salesMode === 'standard_fixed'
-                      ? 'neutral'
-                      : 'warning'
-                }
-              >
-                {salesModeLabel(salesMode)}
-              </AppBadge>
-              {product && !isNew && (
-                <AppBadge
-                  variant={
-                    isArchived ? 'neutral' : product.is_published ? 'success' : 'warning'
-                  }
-                >
-                  {lifecycleLabel(product.lifecycle_status, product.is_published)}
-                </AppBadge>
-              )}
-              {dirty && <AppBadge variant="warning">Unsaved Changes</AppBadge>}
-            </div>
-            <p className="text-xs text-gray-500 mt-0.5 truncate">
-              {isNew
-                ? 'Fill General details and click Create Draft to unlock media, options, and publishing.'
-                : 'Configure product details, photos, options, and website visibility'}
-            </p>
-          </div>
-        </div>
-      }
-      footer={
-        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-          <div className="flex flex-wrap items-center gap-2">
-            <AppButton variant="secondary" size="sm" onClick={() => void handleClose()}>
-              Close
-            </AppButton>
-            {!isNew && canWrite && (
-              <AppButton variant="secondary" size="sm" disabled={saving} onClick={handleDuplicate}>
-                <Copy className="w-3.5 h-3.5 mr-1.5" />
-                Duplicate
-              </AppButton>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {canWrite && (
-              <AppButton variant="primary" size="sm" disabled={saving} onClick={handleSaveDraft}>
-                <Save className="w-3.5 h-3.5 mr-1.5" />
-                {isNew ? 'Create Draft' : 'Save Draft'}
-              </AppButton>
-            )}
-            {!isNew && canPublish && !isArchived && (
-              <AppButton
-                variant={product?.is_published ? 'secondary' : 'primary'}
-                size="sm"
-                disabled={saving}
-                onClick={handlePublishToggle}
-              >
-                <Globe className="w-3.5 h-3.5 mr-1.5" />
-                {product?.is_published ? 'Unpublish' : 'Publish'}
-              </AppButton>
-            )}
-          </div>
-        </div>
-      }
-    >
-      {/* 6-Tab Navigation Bar (fixed above scrollable body) */}
-      <div className="shrink-0 flex flex-wrap items-center gap-1.5 border-b border-gray-200 bg-white px-4 py-2.5 sm:px-5">
-        {TABS.map((t) => {
-          const st = tabStatus[t.id];
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={getAppTabButtonClassName(active, 'brand', 'sm')}
+      title={modalTitle}
+      description={modalDescription}
+      headerExtra={
+        <div className={uiCx(uiLayout.actionsRow, 'mr-1')}>
+          <AppBadge
+            variant={
+              salesMode === 'configurable'
+                ? 'info'
+                : salesMode === 'standard_fixed'
+                  ? 'neutral'
+                  : 'warning'
+            }
+          >
+            {salesModeLabel(salesMode)}
+          </AppBadge>
+          {product && !isNew && (
+            <AppBadge
+              variant={isArchived ? 'neutral' : product.is_published ? 'success' : 'warning'}
             >
-              <span>{t.label}</span>
-              {st.errors > 0 ? (
-                <span
-                  className={uiCx(
-                    'w-1.5 h-1.5 rounded-full',
-                    active ? 'bg-white' : 'bg-red-600'
-                  )}
-                  title={`${st.errors} invalid error(s)`}
-                />
-              ) : st.warnings > 0 ? (
-                <span
-                  className={uiCx(
-                    'w-1.5 h-1.5 rounded-full',
-                    active ? 'bg-amber-200' : 'bg-amber-500'
-                  )}
-                  title={`${st.warnings} incomplete item(s)`}
-                />
-              ) : null}
-            </button>
-          );
-        })}
-      </div>
-
+              {lifecycleLabel(product.lifecycle_status, product.is_published)}
+            </AppBadge>
+          )}
+          {dirty && <AppBadge variant="warning">Unsaved</AppBadge>}
+        </div>
+      }
+      footer={modalFooter}
+    >
       {!isNew && isLoading ? (
         <LoadingOverlay isLoading={true}>
-          <div className="min-h-[300px]" />
+          <div className="min-h-[240px]" />
         </LoadingOverlay>
       ) : (
-        <div className={uiCx('flex-1 min-h-0 overflow-y-auto p-4 sm:p-5', uiSpacing.pageStack)}>
+        <div className={uiCx(uiSpacing.cardPadding, uiSpacing.sectionStack)}>
+          <AppTabs
+            size="sm"
+            value={activeTab}
+            onChange={(key) => setActiveTab(key as TabId)}
+            tabs={TABS.map((t) => {
+              const st = tabStatus[t.id];
+              const issueCount = st.errors + st.warnings;
+              return {
+                key: t.id,
+                label: t.label,
+                count: issueCount > 0 ? issueCount : undefined,
+              };
+            })}
+          />
 
       {/* TAB 1: GENERAL INFORMATION */}
       {activeTab === 'general' && (
-        <AppCard bodyClassName="p-5 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Product Name *
-              </label>
-              <AppInput
-                value={name}
-                disabled={!canWrite}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (!slugTouched) setSlug(slugifyClient(e.target.value));
-                  markDirty();
-                }}
-                placeholder="e.g. Custom Z-Bar Flashing"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Category
-              </label>
-              <AppSelect
-                value={categoryId}
-                disabled={!canWrite}
-                onChange={(e) => {
-                  setCategoryId(e.target.value);
-                  markDirty();
-                }}
-                options={[
-                  { value: '', label: 'Uncategorized' },
-                  ...categories.map((c) => ({ value: c.id, label: c.name })),
-                ]}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Short Description
-            </label>
+        <AppCard bodyClassName={uiSpacing.sectionStack}>
+          <div className={uiLayout.sectionGrid2}>
             <AppInput
-              value={shortDescription}
+              label="Product Name *"
+              value={name}
               disabled={!canWrite}
               onChange={(e) => {
-                setShortDescription(e.target.value);
+                setName(e.target.value);
+                if (!slugTouched) setSlug(slugifyClient(e.target.value));
                 markDirty();
               }}
-              placeholder="Concise one-line summary shown on catalog cards"
+              placeholder="e.g. Custom Z-Bar Flashing"
+            />
+            <AppSelect
+              label="Category"
+              value={categoryId}
+              disabled={!canWrite}
+              onChange={(e) => {
+                setCategoryId(e.target.value);
+                markDirty();
+              }}
+              options={[
+                { value: '', label: 'Uncategorized' },
+                ...categories.map((c) => ({ value: c.id, label: c.name })),
+              ]}
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Full Description
-            </label>
+          <AppInput
+            label="Short Description"
+            value={shortDescription}
+            disabled={!canWrite}
+            onChange={(e) => {
+              setShortDescription(e.target.value);
+              markDirty();
+            }}
+            placeholder="Concise one-line summary shown on catalog cards"
+          />
+
+          <AppTextarea
+            label="Full Description"
+            rows={5}
+            value={description}
+            disabled={!canWrite}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              markDirty();
+            }}
+            placeholder="Detailed product notes..."
+          />
+
+          <div className={uiCx('border-t border-gray-100 pt-3', uiSpacing.sectionStack)}>
+            <div>
+              <h2 className={uiTypography.sectionTitle}>Technical specs (optional)</h2>
+              <p className={uiTypography.helper}>
+                Shown on the website product page. Leave blank if not needed.
+              </p>
+            </div>
+            <div className={uiLayout.sectionGrid2}>
+              <AppInput
+                label="Gauges"
+                value={specGauges}
+                disabled={!canWrite}
+                onChange={(e) => {
+                  setSpecGauges(e.target.value);
+                  markDirty();
+                }}
+                placeholder="e.g. 24ga, 26ga"
+              />
+              <AppInput
+                label="Coverage / Lengths"
+                value={specCoverage}
+                disabled={!canWrite}
+                onChange={(e) => {
+                  setSpecCoverage(e.target.value);
+                  markDirty();
+                }}
+                placeholder="e.g. 10 ft, 12 ft"
+              />
+            </div>
             <AppTextarea
-              rows={5}
-              value={description}
+              label="Notes"
+              rows={2}
+              value={specNotes}
               disabled={!canWrite}
               onChange={(e) => {
-                setDescription(e.target.value);
+                setSpecNotes(e.target.value);
                 markDirty();
               }}
-              placeholder="Detailed product notes..."
+              placeholder="e.g. Custom dimensions required"
             />
           </div>
         </AppCard>
@@ -1166,7 +1217,7 @@ export function MetalsProductEditorModal({
         const photos = allMedia.filter(isPhotoMedia);
         const documents = allMedia.filter((m) => !isPhotoMedia(m));
         return (
-          <AppCard bodyClassName="p-4 space-y-4">
+          <AppCard bodyClassName={uiSpacing.sectionStack}>
             {isNew ? (
               <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
                 Save the product draft first to add photos and documents.
@@ -1187,7 +1238,7 @@ export function MetalsProductEditorModal({
                       onFilesSelected={handleUploadFiles}
                     />
                     {uploadingMedia ? (
-                      <p className="text-xs text-gray-500">Uploading…</p>
+                      <p className={uiTypography.helper}>Uploading…</p>
                     ) : null}
                   </div>
                 )}
@@ -1195,7 +1246,7 @@ export function MetalsProductEditorModal({
                 <div className="space-y-2">
                   <div className="text-sm font-semibold text-gray-900">Photos</div>
                   {photos.length === 0 ? (
-                    <p className="text-xs text-gray-500">No photos yet.</p>
+                    <p className={uiTypography.helper}>No photos yet.</p>
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                       {photos.map((m, idx) => (
@@ -1288,7 +1339,7 @@ export function MetalsProductEditorModal({
                 <div className="space-y-2">
                   <div className="text-sm font-semibold text-gray-900">Documents</div>
                   {documents.length === 0 ? (
-                    <p className="text-xs text-gray-500">No documents yet.</p>
+                    <p className={uiTypography.helper}>No documents yet.</p>
                   ) : (
                     <div className="space-y-1.5">
                       {documents.map((m, idx) => (
@@ -1359,110 +1410,29 @@ export function MetalsProductEditorModal({
         );
       })()}
 
-      {/* TAB 3: TECHNICAL SPECIFICATIONS (Structured Editor — No Raw JSON) */}
-      {activeTab === 'specs' && (
-        <AppCard bodyClassName="p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-gray-900">Technical Specifications</h2>
-              <p className="text-xs text-gray-500">
-                Structured specification rows displayed on the public product specification table. Use commas for multi-value lists.
-              </p>
-            </div>
-            {canWrite && (
-              <AppButton
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setSpecRows((prev) => [...prev, { key: '', value: '' }]);
-                  markDirty();
-                }}
-              >
-                <Plus className="w-3.5 h-3.5 mr-1" />
-                Add Specification
-              </AppButton>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            {specRows.map((row, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                <div className="col-span-4">
-                  <AppInput
-                    value={row.key}
-                    disabled={!canWrite}
-                    placeholder="e.g. Standard Lengths"
-                    onChange={(e) => {
-                      const next = [...specRows];
-                      next[idx] = { ...next[idx], key: e.target.value };
-                      setSpecRows(next);
-                      markDirty();
-                    }}
-                  />
-                </div>
-                <div className="col-span-7">
-                  <AppInput
-                    value={row.value}
-                    disabled={!canWrite}
-                    placeholder="e.g. 10 ft, 12 ft"
-                    onChange={(e) => {
-                      const next = [...specRows];
-                      next[idx] = { ...next[idx], value: e.target.value };
-                      setSpecRows(next);
-                      markDirty();
-                    }}
-                  />
-                </div>
-                <div className="col-span-1 text-right">
-                  {canWrite && (
-                    <AppButton
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setSpecRows((prev) => prev.filter((_, i) => i !== idx));
-                        markDirty();
-                      }}
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-red-600" />
-                    </AppButton>
-                  )}
-                </div>
-              </div>
-            ))}
-            {specRows.length === 0 && (
-              <div className="text-sm text-gray-500 py-6 text-center border border-dashed border-gray-300 rounded-lg">
-                No technical specifications added yet.
-              </div>
-            )}
-          </div>
-        </AppCard>
-      )}
-
-      {/* TAB 4: PRODUCT OPTIONS (Connected Configuration + Complete Option Builder) */}
+      {/* TAB 3: PRODUCT OPTIONS */}
       {activeTab === 'options' && (
-        <div className="space-y-5">
+        <div className={uiSpacing.sectionStack}>
           {/* Template Quick Apply */}
           {!isNew && canWrite && (libs?.templates?.length || 0) > 0 && (
-            <AppCard bodyClassName="p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-bold text-gray-900">Apply Configuration Template</div>
-                <div className="text-[11px] text-gray-500">
-                  Pre-populate materials, coatings, gauges, colours, and option definitions from a reusable template.
+            <AppCard bodyClassName={uiCx(uiLayout.actionsRow, 'justify-between')}>
+              <div className="min-w-0">
+                <div className={uiTypography.sectionTitle}>Apply Configuration Template</div>
+                <div className={uiTypography.helper}>
+                  Pre-populate materials, colours, and sizes from a reusable template.
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <select
+              <div className={uiCx(uiLayout.actionsRow, 'shrink-0')}>
+                <div className="min-w-[220px]">
+                <AppSelect
                   value={selectedTemplateId}
                   onChange={(e) => setSelectedTemplateId(e.target.value)}
-                  className="min-w-[220px] rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none"
-                >
-                  <option value="">Choose a template...</option>
-                  {libs?.templates.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: '', label: 'Choose a template...' },
+                    ...(libs?.templates || []).map((t) => ({ value: t.id, label: t.name })),
+                  ]}
+                />
+                </div>
                 <AppButton
                   variant="secondary"
                   size="sm"
@@ -1476,12 +1446,12 @@ export function MetalsProductEditorModal({
           )}
 
           {/* 1. Available Materials */}
-          <AppCard bodyClassName="p-5 space-y-4">
+          <AppCard bodyClassName={uiSpacing.sectionStack}>
             <div>
-              <h2 className="text-sm font-bold text-gray-900">
+              <h2 className={uiTypography.sectionTitle}>
                 Available Materials ({config.materials.length} selected)
               </h2>
-              <p className="text-xs text-gray-500">
+              <p className={uiTypography.helper}>
                 Select which materials customers can choose for this product. Leave unchecked if the product does not offer material choices.
               </p>
             </div>
@@ -1515,55 +1485,163 @@ export function MetalsProductEditorModal({
           </AppCard>
 
           {/* 2. Available Colours */}
-          <AppCard bodyClassName="p-5 space-y-4">
+          <AppCard bodyClassName={uiSpacing.sectionStack}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-gray-900">
+                <h2 className={uiTypography.sectionTitle}>
                   Available Colours ({config.colours.length} selected)
                 </h2>
-                <p className="text-xs text-gray-500">
-                  Filtered automatically by the materials selected above. Choose which colours are offered for this product.
+                <p className={uiTypography.helper}>
+                  Browse like the Cascadia guide. Only colours for the materials selected above are shown.
                 </p>
               </div>
               {canWrite && (
                 <div className="flex items-center gap-2">
                   <AppButton variant="secondary" size="sm" onClick={handleSelectAllVisibleColours}>
-                    Select All Visible ({compatibleColours.length})
+                    Select All in Path ({colourLeafList.length})
                   </AppButton>
                   <AppButton variant="ghost" size="sm" onClick={handleDeselectVisibleColours}>
-                    Clear Visible
+                    Clear Path
                   </AppButton>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-              <AppInput
-                value={colourSearch}
-                onChange={(e) => setColourSearch(e.target.value)}
-                placeholder="Search colours..."
-              />
-              <AppSelect
-                value={colourCollectionFilter}
-                onChange={(e) => setColourCollectionFilter(e.target.value)}
-                options={[
-                  { value: '', label: 'All Collections' },
-                  ...availableCollections.map((col) => ({ value: col, label: col })),
-                ]}
-              />
-              <AppSelect
-                value={colourMaterialFilter}
-                onChange={(e) => setColourMaterialFilter(e.target.value)}
-                options={[
-                  { value: '', label: 'All Materials' },
-                  ...(libs?.materials || []).map((m) => ({ value: m.id, label: m.name })),
-                ]}
-              />
+            <AppInput
+              value={colourSearch}
+              onChange={(e) => setColourSearch(e.target.value)}
+              placeholder="Search colours, collection, coating, material..."
+            />
+
+            <div
+              className={uiCx(
+                'grid gap-3',
+                showColourSupplierStep
+                  ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4'
+                  : 'grid-cols-1 md:grid-cols-3'
+              )}
+            >
+              {showColourSupplierStep && (
+                <div className={uiSpacing.sectionStack}>
+                  <div className={uiTypography.overline}>Supplier</div>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                    {colourTree.suppliers.map((s) => (
+                      <button
+                        key={s.key}
+                        type="button"
+                        onClick={() => setColourPath({ supplier: s.key })}
+                        className={uiCx(
+                          'w-full text-left px-2.5 py-1.5 border text-xs transition-colors',
+                          uiRadius.control,
+                          colourPath.supplier === s.key
+                            ? 'border-brand-red bg-red-50'
+                            : uiCx(uiBorders.subtle, 'bg-white hover:bg-gray-50')
+                        )}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className={uiSpacing.sectionStack}>
+                <div className={uiTypography.overline}>Collection</div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {(colourSupplierNode?.collections || []).map((c) => (
+                    <button
+                      key={c.key}
+                      type="button"
+                      onClick={() =>
+                        setColourPath({
+                          supplier: colourPath.supplier || colourSupplierNode?.key,
+                          collection: c.key,
+                        })
+                      }
+                      className={uiCx(
+                        'w-full text-left px-2.5 py-1.5 border text-xs transition-colors',
+                        uiRadius.control,
+                        colourPath.collection === c.key
+                          ? 'border-brand-red bg-red-50'
+                          : uiCx(uiBorders.subtle, 'bg-white hover:bg-gray-50')
+                      )}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className={uiSpacing.sectionStack}>
+                <div className={uiTypography.overline}>Coating</div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {(colourCollectionNode?.coatings || []).map((c) => (
+                    <button
+                      key={c.key}
+                      type="button"
+                      onClick={() =>
+                        setColourPath({
+                          supplier: colourPath.supplier,
+                          collection: colourPath.collection,
+                          coatingId: c.key,
+                        })
+                      }
+                      className={uiCx(
+                        'w-full text-left px-2.5 py-1.5 border text-xs transition-colors',
+                        uiRadius.control,
+                        colourPath.coatingId === c.key
+                          ? 'border-brand-red bg-red-50'
+                          : uiCx(uiBorders.subtle, 'bg-white hover:bg-gray-50')
+                      )}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className={uiSpacing.sectionStack}>
+                <div className={uiTypography.overline}>Material</div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {(colourCoatingNode?.materials || []).map((m) => (
+                    <button
+                      key={m.key}
+                      type="button"
+                      onClick={() =>
+                        setColourPath({
+                          supplier: colourPath.supplier,
+                          collection: colourPath.collection,
+                          coatingId: colourPath.coatingId,
+                          materialId: m.key,
+                        })
+                      }
+                      className={uiCx(
+                        'w-full text-left px-2.5 py-1.5 border text-xs transition-colors',
+                        uiRadius.control,
+                        colourPath.materialId === m.key
+                          ? 'border-brand-red bg-red-50'
+                          : uiCx(uiBorders.subtle, 'bg-white hover:bg-gray-50')
+                      )}
+                    >
+                      {m.label}
+                      <span className="block text-[10px] text-gray-500">
+                        {m.colours.length} colour(s)
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
-              {compatibleColours.map((col) => {
+              {colourLeafList.map((col) => {
                 const selected = selectedColourIds.has(col.id);
+                const coatingLabel = col.coating_id
+                  ? coatingNameById.get(col.coating_id)
+                  : null;
+                const materialLabel = col.material_id
+                  ? materialNameById.get(col.material_id)
+                  : null;
                 return (
                   <button
                     key={col.id}
@@ -1593,29 +1671,31 @@ export function MetalsProductEditorModal({
                     </div>
                     <div className="text-xs font-semibold text-gray-900 truncate">{col.name}</div>
                     <div className="text-[10px] text-gray-500 truncate">
-                      {col.collection || col.supplier || 'Standard'}
+                      {[coatingLabel, materialLabel].filter(Boolean).join(' · ') ||
+                        col.collection ||
+                        'Standard'}
                     </div>
-                    {col.needs_swatch_review && (
-                      <div className="text-[10px] text-amber-700 font-medium mt-0.5">
-                        Review swatch
-                      </div>
-                    )}
+                    {col.sri_value ? (
+                      <div className="text-[10px] text-gray-500 mt-0.5">SRI {col.sri_value}</div>
+                    ) : null}
                   </button>
                 );
               })}
-              {compatibleColours.length === 0 && (
+              {colourLeafList.length === 0 && (
                 <div className="col-span-full py-6 text-center text-xs text-gray-500">
-                  No colours match the selected materials and filters.
+                  {compatibleColours.length === 0
+                    ? 'No colours match the selected materials.'
+                    : 'Choose a collection, coating, and material path above.'}
                 </div>
               )}
             </div>
           </AppCard>
 
           {/* 3. Sizes & Dimensions (Fixed List or Min–Max Range) */}
-          <AppCard bodyClassName="p-5 space-y-4">
+          <AppCard bodyClassName={uiSpacing.sectionStack}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-gray-900">
+                <h2 className={uiTypography.sectionTitle}>
                   Sizes &amp; Dimensions (
                   {
                     config.option_definitions.filter(
@@ -1624,7 +1704,7 @@ export function MetalsProductEditorModal({
                   }
                   )
                 </h2>
-                <p className="text-xs text-gray-500">
+                <p className={uiTypography.helper}>
                   Offer either a list of fixed sizes (e.g. 20, 50, 80 in) or a custom range between a minimum and maximum size.
                 </p>
               </div>
@@ -1646,7 +1726,7 @@ export function MetalsProductEditorModal({
                   return null;
                 }
                 return (
-                <div key={idx} className="border border-gray-200 rounded-lg p-4 bg-gray-50/50 space-y-3">
+                <div key={idx} className={uiCx(uiBorders.subtle, uiRadius.card, uiSpacing.cardPadding, uiSpacing.sectionStack, 'bg-white')}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <AppBadge variant="info">
@@ -1678,7 +1758,7 @@ export function MetalsProductEditorModal({
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                      <label className={uiCx(uiTypography.controlLabel, "mb-1 block")}>
                         Size Name *
                       </label>
                       <AppInput
@@ -1695,7 +1775,7 @@ export function MetalsProductEditorModal({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                      <label className={uiCx(uiTypography.controlLabel, "mb-1 block")}>
                         Unit (e.g. in, ft, mm)
                       </label>
                       <AppInput
@@ -1718,7 +1798,7 @@ export function MetalsProductEditorModal({
                   {opt.option_type === 'variable_range' && (
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-white p-3 rounded border border-gray-200">
                       <div>
-                        <label className="block text-[11px] font-semibold text-gray-600 mb-1">Min Value *</label>
+                        <label className={uiCx(uiTypography.controlLabel, "mb-1 block")}>Min Value *</label>
                         <AppInput
                           type="number"
                           step="any"
@@ -1730,7 +1810,7 @@ export function MetalsProductEditorModal({
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold text-gray-600 mb-1">Max Value *</label>
+                        <label className={uiCx(uiTypography.controlLabel, "mb-1 block")}>Max Value *</label>
                         <AppInput
                           type="number"
                           step="any"
@@ -1742,7 +1822,7 @@ export function MetalsProductEditorModal({
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold text-gray-600 mb-1">Step</label>
+                        <label className={uiCx(uiTypography.controlLabel, "mb-1 block")}>Step</label>
                         <AppInput
                           type="number"
                           step="any"
@@ -1754,7 +1834,7 @@ export function MetalsProductEditorModal({
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold text-gray-600 mb-1">Default Value</label>
+                        <label className={uiCx(uiTypography.controlLabel, "mb-1 block")}>Default Value</label>
                         <AppInput
                           value={opt.default_value_text || ''}
                           disabled={!canWrite}
@@ -1857,7 +1937,7 @@ export function MetalsProductEditorModal({
 
                   {opt.option_type === 'fixed_value' && (
                     <div className="bg-white p-3 rounded border border-gray-200">
-                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">
+                      <label className={uiCx(uiTypography.controlLabel, "mb-1 block")}>
                         Fixed Value *
                       </label>
                       <AppInput
@@ -1870,23 +1950,21 @@ export function MetalsProductEditorModal({
                   )}
 
                   {opt.option_type === 'library_selection' && (
-                    <div className="bg-white p-3 rounded border border-gray-200">
-                      <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-                        Linked Shared Library *
-                      </label>
-                      <select className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 focus:border-brand-red focus:outline-none disabled:bg-gray-100"
+                    <div className={uiCx(uiBorders.subtle, uiRadius.control, uiSpacing.compactCardPadding, 'bg-white')}>
+                      <AppSelect
+                        label="Linked Shared Library *"
                         value={opt.library_type || 'colour'}
                         disabled={!canWrite}
                         onChange={(e) =>
                           updateOptionDef(idx, { library_type: e.target.value as any })
                         }
-                      >
-                        <option value="material">Material</option>
-                        <option value="gauge">Gauge</option>
-                        <option value="coating">Coating</option>
-                        <option value="colour">Colour</option>
-                        <option value="optional_service">Optional Service</option>
-                      </select>
+                        options={[
+                          { value: 'material', label: 'Material' },
+                          { value: 'gauge', label: 'Gauge' },
+                          { value: 'coating', label: 'Coating' },
+                          { value: 'colour', label: 'Colour' },
+                        ]}
+                      />
                     </div>
                   )}
                 </div>
@@ -1895,203 +1973,140 @@ export function MetalsProductEditorModal({
               {config.option_definitions.filter(
                 (o) => o.option_type === 'preset_values' || o.option_type === 'variable_range'
               ).length === 0 && (
-                <div className="text-xs text-gray-500 text-center py-6 border border-dashed border-gray-300 rounded-lg">
-                  No size options added yet. Use the buttons above to add Fixed Sizes (A, B, C) or a Size Range (Min to Max).
-                </div>
-              )}
-            </div>
-          </AppCard>
-
-          {/* 4. Optional Services */}
-          <AppCard bodyClassName="p-5 space-y-3">
-            <div>
-              <h2 className="text-sm font-bold text-gray-900">Optional Fabrication Services</h2>
-              <p className="text-xs text-gray-500">
-                Select optional shop services available for this product (pricing will be configured in Phase 3C).
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {(libs?.optional_services || []).map((svc) => {
-                const selected = selectedServiceIds.has(svc.id);
-                return (
-                  <button
-                    key={svc.id}
-                    type="button"
-                    disabled={!canWrite}
-                    onClick={() => handleToggleService(svc.id)}
-                    className={uiCx(
-                      'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
-                      selected
-                        ? 'bg-gray-900 text-white border-gray-900'
-                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                    )}
-                  >
-                    {svc.name}
-                  </button>
-                );
-              })}
-              {(libs?.optional_services || []).length === 0 && (
-                <span className="text-xs text-gray-500">
-                  No optional services configured in Shared Libraries yet.
-                </span>
+                <p className={uiTypography.helper}>
+                  No size options yet. Add Fixed Sizes or a Size Range above.
+                </p>
               )}
             </div>
           </AppCard>
         </div>
       )}
 
-      {/* TAB 5: SALES MODE & COMMERCIAL SETTINGS (Progressive Complexity) */}
+      {/* TAB 4: SALES MODE & COMMERCIAL SETTINGS */}
       {activeTab === 'commercial' && (
-        <AppCard bodyClassName="p-5 space-y-5">
-          <div>
-            <h2 className="text-sm font-bold text-gray-900 mb-2">Sales Mode</h2>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {(
-                [
-                  {
-                    id: 'quote_only',
-                    title: 'Quote Only',
-                    desc: 'Customers request a custom quote. No public price or online checkout.',
-                  },
-                  {
-                    id: 'standard_fixed',
-                    title: 'Standard Fixed',
-                    desc: 'Standard item with a fixed price (pricing rules connect in Phase 3C).',
-                  },
-                  {
-                    id: 'configurable',
-                    title: 'Configurable',
-                    desc: 'Customers choose only from the Materials, Colours, and Sizes enabled for this product (per-option pricing in Phase 3C).',
-                  },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  disabled={!canWrite}
-                  onClick={() => {
-                    setSalesMode(m.id);
-                    markDirty();
-                  }}
-                  className={uiCx(
-                    'text-left p-3.5 rounded-lg border transition-all',
-                    salesMode === m.id
-                      ? 'border-brand-red bg-red-50/30 ring-2 ring-brand-red/20'
-                      : 'border-gray-200 bg-white hover:border-gray-300'
-                  )}
-                >
-                  <div className="text-sm font-bold text-gray-900">{m.title}</div>
-                  <div className="text-xs text-gray-600 mt-1">{m.desc}</div>
-                </button>
-              ))}
-            </div>
+        <AppCard bodyClassName={uiSpacing.sectionStack}>
+          <div className={uiSpacing.sectionStack}>
+            <h2 className={uiTypography.sectionTitle}>Sales Mode</h2>
+            <AppChoiceCards
+              columns={3}
+              disabled={!canWrite}
+              value={salesMode}
+              onChange={(value) => {
+                setSalesMode(value);
+                markDirty();
+              }}
+              options={[
+                {
+                  value: 'quote_only',
+                  title: 'Quote Only',
+                  description: 'Customers request a custom quote. No public price or online checkout.',
+                },
+                {
+                  value: 'standard_fixed',
+                  title: 'Standard Fixed',
+                  description: 'Standard item with a fixed price (pricing rules connect in Phase 3C).',
+                },
+                {
+                  value: 'configurable',
+                  title: 'Configurable',
+                  description:
+                    'Customers choose Materials, Colours, and Sizes enabled for this product (per-option pricing in Phase 3C).',
+                },
+              ]}
+            />
           </div>
 
           {salesMode !== 'quote_only' && (
             <>
-              <div className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900">
-                <strong>Phase 3A Notice:</strong> Standard Fixed and Configurable modes capture administrative configuration intent. Online purchasing remains disabled until server-side pricing is implemented in Phase 3C.
-              </div>
+              <p className={uiTypography.helper}>
+                Standard Fixed and Configurable capture configuration for now. Online purchasing stays
+                off until pricing lands in Phase 3C.
+              </p>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Default Unit of Measure (UOM)
-                  </label>
-                  <AppSelect
-                    value={defaultUomCode}
-                    disabled={!canWrite}
-                    onChange={(e) => {
-                      setDefaultUomCode(e.target.value);
-                      markDirty();
-                    }}
-                    options={[
-                      { value: '', label: 'Select UOM...' },
-                      ...(libs?.uoms || []).map((u) => ({
-                        value: u.code,
-                        label: `${u.label}${u.symbol ? ` (${u.symbol})` : ''}`,
-                      })),
-                    ]}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Availability Status
-                  </label>
-                  <AppSelect
-                    value={availabilityStatus}
-                    disabled={!canWrite}
-                    onChange={(e) => {
-                      setAvailabilityStatus(e.target.value as AvailabilityStatus);
-                      markDirty();
-                    }}
-                    options={[
-                      { value: 'in_stock', label: 'In Stock' },
-                      { value: 'made_to_order', label: 'Made to Order' },
-                      { value: 'special_order', label: 'Special Order' },
-                      { value: 'discontinued', label: 'Discontinued' },
-                    ]}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Lead Time Note
-                  </label>
-                  <AppInput
-                    value={leadTimeNote}
-                    disabled={!canWrite}
-                    onChange={(e) => {
-                      setLeadTimeNote(e.target.value);
-                      markDirty();
-                    }}
-                    placeholder="e.g. 2–3 business days"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Min Order Qty
-                  </label>
-                  <AppInput
-                    type="number"
-                    step="any"
-                    value={minOrderQty}
-                    disabled={!canWrite}
-                    onChange={(e) => {
-                      setMinOrderQty(e.target.value);
-                      markDirty();
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Max Order Qty
-                  </label>
-                  <AppInput
-                    type="number"
-                    step="any"
-                    value={maxOrderQty}
-                    disabled={!canWrite}
-                    onChange={(e) => {
-                      setMaxOrderQty(e.target.value);
-                      markDirty();
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Quantity Step
-                  </label>
-                  <AppInput
-                    type="number"
-                    step="any"
-                    value={qtyStep}
-                    disabled={!canWrite}
-                    onChange={(e) => {
-                      setQtyStep(e.target.value);
-                      markDirty();
-                    }}
-                  />
-                </div>
+              <div className={uiLayout.sectionGrid3}>
+                <AppSelect
+                  label="Default Unit of Measure (UOM)"
+                  value={defaultUomCode}
+                  disabled={!canWrite}
+                  onChange={(e) => {
+                    setDefaultUomCode(e.target.value);
+                    markDirty();
+                  }}
+                  options={[
+                    { value: '', label: 'Select UOM...' },
+                    ...(libs?.uoms || []).map((u) => ({
+                      value: u.code,
+                      label: `${u.label}${u.symbol ? ` (${u.symbol})` : ''}`,
+                    })),
+                    ...(defaultUomCode &&
+                    !(libs?.uoms || []).some((u) => u.code === defaultUomCode)
+                      ? [
+                          {
+                            value: defaultUomCode,
+                            label: `${defaultUomCode} (legacy)`,
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+                <AppSelect
+                  label="Availability Status"
+                  value={availabilityStatus}
+                  disabled={!canWrite}
+                  onChange={(e) => {
+                    setAvailabilityStatus(e.target.value as AvailabilityStatus);
+                    markDirty();
+                  }}
+                  options={[
+                    { value: 'in_stock', label: 'In Stock' },
+                    { value: 'made_to_order', label: 'Made to Order' },
+                    { value: 'special_order', label: 'Special Order' },
+                    { value: 'discontinued', label: 'Discontinued' },
+                  ]}
+                />
+                <AppInput
+                  label="Lead Time Note"
+                  value={leadTimeNote}
+                  disabled={!canWrite}
+                  onChange={(e) => {
+                    setLeadTimeNote(e.target.value);
+                    markDirty();
+                  }}
+                  placeholder="e.g. 2–3 business days"
+                />
+                <AppInput
+                  label="Min Order Qty"
+                  type="number"
+                  step="any"
+                  value={minOrderQty}
+                  disabled={!canWrite}
+                  onChange={(e) => {
+                    setMinOrderQty(e.target.value);
+                    markDirty();
+                  }}
+                />
+                <AppInput
+                  label="Max Order Qty"
+                  type="number"
+                  step="any"
+                  value={maxOrderQty}
+                  disabled={!canWrite}
+                  onChange={(e) => {
+                    setMaxOrderQty(e.target.value);
+                    markDirty();
+                  }}
+                />
+                <AppInput
+                  label="Quantity Step"
+                  type="number"
+                  step="any"
+                  value={qtyStep}
+                  disabled={!canWrite}
+                  onChange={(e) => {
+                    setQtyStep(e.target.value);
+                    markDirty();
+                  }}
+                />
               </div>
             </>
           )}
@@ -2108,7 +2123,7 @@ export function MetalsProductEditorModal({
             />
             {allowCustomNotes && (
               <div className="max-w-md">
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                <label className={uiCx(uiTypography.controlLabel, "mb-1 block")}>
                   Custom Request Prompt Label (optional)
                 </label>
                 <AppInput
@@ -2126,12 +2141,12 @@ export function MetalsProductEditorModal({
         </AppCard>
       )}
 
-      {/* TAB 6: PREVIEW & PUBLISH */}
+      {/* TAB 5: PREVIEW & PUBLISH */}
       {activeTab === 'publish' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-7 space-y-4">
-            <AppCard bodyClassName="p-5 space-y-4">
-              <h2 className="text-sm font-bold text-gray-900">Publication Readiness &amp; Validation</h2>
+            <AppCard bodyClassName={uiSpacing.sectionStack}>
+              <h2 className={uiTypography.sectionTitle}>Publication Readiness &amp; Validation</h2>
 
               {(product?.validation?.invalid_errors?.length || 0) > 0 ? (
                 <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 space-y-1.5">
@@ -2196,7 +2211,7 @@ export function MetalsProductEditorModal({
 
           {/* Public Catalog Card Preview */}
           <div className="lg:col-span-5">
-            <AppCard bodyClassName="p-5 space-y-3">
+            <AppCard bodyClassName={uiSpacing.sectionStack}>
               <div className="text-xs font-bold uppercase tracking-wider text-gray-500">
                 Public Catalog Card Preview
               </div>
@@ -2234,7 +2249,7 @@ export function MetalsProductEditorModal({
       )}
         </div>
       )}
-    </AppModal>
+    </AppFormModal>
   );
 }
 

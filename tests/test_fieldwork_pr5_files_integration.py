@@ -57,15 +57,22 @@ class FieldworkPr5DefaultsTests(unittest.TestCase):
 
 class FieldworkPr5FolderPolicyTests(unittest.TestCase):
     def test_technical_folders_recognized(self):
+        self.assertEqual(
+            FIELDWORK_TECHNICAL_PHOTO_FOLDER_NAMES,
+            frozenset({"Invoice Photos", "Proposal Photos"}),
+        )
+        for name in ("Proposal Photos", "Invoice Photos"):
+            self.assertTrue(ff.is_rm_technical_photo_category(name))
+            self.assertIn(name, FIELDWORK_TECHNICAL_PHOTO_FOLDER_NAMES)
+
+    def test_legacy_folders_not_technical(self):
         for name in (
-            "Proposal Photos",
-            "Invoice Photos",
             "Unused Extra Proposal Photos",
             "Unused Extra Invoicing Photos",
             "Photos for Additional Recommendations",
         ):
-            self.assertTrue(ff.is_rm_technical_photo_category(name))
-            self.assertIn(name, FIELDWORK_TECHNICAL_PHOTO_FOLDER_NAMES)
+            self.assertFalse(ff.is_rm_technical_photo_category(name))
+            self.assertNotIn(name, FIELDWORK_TECHNICAL_PHOTO_FOLDER_NAMES)
 
     def test_general_category_not_technical(self):
         self.assertFalse(ff.is_rm_technical_photo_category("Contracts"))

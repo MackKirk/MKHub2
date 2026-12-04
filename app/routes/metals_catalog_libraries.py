@@ -39,6 +39,7 @@ from ..services.metals_catalog import (
     slugify,
     to_decimal,
 )
+from ..services.metals_canonical_uoms import ensure_canonical_metals_uoms
 from ..services.metals_website import store_catalog_media_file, utcnow
 
 router = APIRouter(prefix="/metals/catalog/libraries", tags=["metals-catalog-libraries"])
@@ -51,6 +52,37 @@ def _parse_uuid(value: Optional[str], field: str = "id") -> Optional[uuid.UUID]:
         return uuid.UUID(str(value))
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid {field}") from e
+
+
+def _ensure_material_coating_pair(
+    db: Session,
+    *,
+    material_id: Optional[uuid.UUID],
+    coating_id: Optional[uuid.UUID],
+) -> None:
+    """Ensure colour material+coating pairs exist in the compatibility map."""
+    if material_id is None or coating_id is None:
+        return
+    existing = (
+        db.query(MetalsMaterialCoating)
+        .filter(
+            MetalsMaterialCoating.material_id == material_id,
+            MetalsMaterialCoating.coating_id == coating_id,
+        )
+        .first()
+    )
+    if existing:
+        if not existing.is_active:
+            existing.is_active = True
+        return
+    db.add(
+        MetalsMaterialCoating(
+            material_id=material_id,
+            coating_id=coating_id,
+            is_active=True,
+            created_at=utcnow(),
+        )
+    )
 
 
 def _serialize_material(m: MetalsMaterial) -> dict[str, Any]:
@@ -158,6 +190,7 @@ def get_libraries_summary(
     user: User = Depends(get_current_user),
 ):
     require_catalog_read(user)
+    ensure_canonical_metals_uoms(db)
 
     def _q(model):
         q = db.query(model)
@@ -553,6 +586,14 @@ def update_coating(
     row = db.query(MetalsCoating).filter(MetalsCoating.id == cid).first()
     if not row:
         raise HTTPException(status_code=404, detail="Coating not found")
+    if body.code is not None and body.code.strip():
+        new_code = slugify(body.code)[:80]
+        if (
+            new_code != row.code
+            and db.query(MetalsCoating).filter(MetalsCoating.code == new_code).first()
+        ):
+            raise HTTPException(status_code=409, detail=f"Coating code '{new_code}' already exists")
+        row.code = new_code
     row.name = body.name.strip()
     row.supplier = (body.supplier or "").strip() or None
     row.finish_type = (body.finish_type or "").strip() or None
@@ -560,7 +601,7 @@ def update_coating(
     row.sort_index = body.sort_index
     row.is_active = body.is_active
     row.updated_at = utcnow()
-    log_metals_catalog_audit(db, entity_type="metals_coating", entity_id=cid, action="update", user=user, changes={"name": row.name, "is_active": row.is_active})
+    log_metals_catalog_audit(db, entity_type="metals_coating", entity_id=cid, action="update", user=user, changes={"name": row.name, "code": row.code, "is_active": row.is_active})
     db.commit()
     db.refresh(row)
     return _serialize_coating(row)
@@ -685,6 +726,7 @@ def create_colour(
     )
     db.add(row)
     db.flush()
+    _ensure_material_coating_pair(db, material_id=row.material_id, coating_id=row.coating_id)
     log_metals_catalog_audit(db, entity_type="metals_colour", entity_id=row.id, action="create", user=user, changes={"import_key": row.import_key, "name": row.name})
     db.commit()
     db.refresh(row)
@@ -717,6 +759,7 @@ def update_colour(
     row.sort_index = body.sort_index
     row.is_active = body.is_active
     row.updated_at = utcnow()
+    _ensure_material_coating_pair(db, material_id=row.material_id, coating_id=row.coating_id)
     log_metals_catalog_audit(db, entity_type="metals_colour", entity_id=cid, action="update", user=user, changes={"name": row.name, "is_active": row.is_active})
     db.commit()
     db.refresh(row)
@@ -813,6 +856,9 @@ class UomBody(BaseModel):
     is_active: bool = True
 
 
+_UOM_LOCKED_DETAIL = "UOMs are system-managed and cannot be created, edited, or deleted."
+
+
 @router.get("/uoms")
 def list_uoms(
     include_inactive: bool = Query(default=True),
@@ -820,6 +866,7 @@ def list_uoms(
     user: User = Depends(get_current_user),
 ):
     require_catalog_read(user)
+    ensure_canonical_metals_uoms(db)
     q = db.query(MetalsUom)
     if not include_inactive:
         q = q.filter(MetalsUom.is_active.is_(True))
@@ -834,24 +881,7 @@ def create_uom(
     user: User = Depends(get_current_user),
 ):
     require_catalog_settings_write(user)
-    code = slugify(body.code or body.label)[:40]
-    if db.query(MetalsUom).filter(MetalsUom.code == code).first():
-        raise HTTPException(status_code=409, detail=f"UOM code '{code}' already exists")
-    row = MetalsUom(
-        code=code,
-        label=body.label.strip(),
-        symbol=(body.symbol or "").strip() or None,
-        sort_index=body.sort_index,
-        is_active=body.is_active,
-        created_at=utcnow(),
-        updated_at=utcnow(),
-    )
-    db.add(row)
-    db.flush()
-    log_metals_catalog_audit(db, entity_type="metals_uom", entity_id=row.id, action="create", user=user, changes={"code": row.code})
-    db.commit()
-    db.refresh(row)
-    return _serialize_uom(row)
+    raise HTTPException(status_code=403, detail=_UOM_LOCKED_DETAIL)
 
 
 @router.put("/uoms/{uom_id}")
@@ -862,19 +892,7 @@ def update_uom(
     user: User = Depends(get_current_user),
 ):
     require_catalog_settings_write(user)
-    uid = _parse_uuid(uom_id, "uom_id")
-    row = db.query(MetalsUom).filter(MetalsUom.id == uid).first()
-    if not row:
-        raise HTTPException(status_code=404, detail="UOM not found")
-    row.label = body.label.strip()
-    row.symbol = (body.symbol or "").strip() or None
-    row.sort_index = body.sort_index
-    row.is_active = body.is_active
-    row.updated_at = utcnow()
-    log_metals_catalog_audit(db, entity_type="metals_uom", entity_id=uid, action="update", user=user)
-    db.commit()
-    db.refresh(row)
-    return _serialize_uom(row)
+    raise HTTPException(status_code=403, detail=_UOM_LOCKED_DETAIL)
 
 
 @router.delete("/uoms/{uom_id}")
@@ -884,14 +902,7 @@ def delete_uom(
     user: User = Depends(get_current_user),
 ):
     require_catalog_settings_write(user)
-    uid = _parse_uuid(uom_id, "uom_id")
-    row = db.query(MetalsUom).filter(MetalsUom.id == uid).first()
-    if not row:
-        raise HTTPException(status_code=404, detail="UOM not found")
-    db.delete(row)
-    log_metals_catalog_audit(db, entity_type="metals_uom", entity_id=uid, action="delete", user=user)
-    db.commit()
-    return {"ok": True}
+    raise HTTPException(status_code=403, detail=_UOM_LOCKED_DETAIL)
 
 
 # ---------------------------------------------------------------------------

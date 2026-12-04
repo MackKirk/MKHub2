@@ -167,7 +167,7 @@ export type ProductConfiguration = {
 };
 
 export type ValidationItem = {
-  tab: 'general' | 'media' | 'specs' | 'options' | 'commercial' | 'publish' | string;
+  tab: 'general' | 'media' | 'options' | 'commercial' | 'publish' | string;
   message: string;
 };
 

@@ -629,6 +629,58 @@ class MetalsPhase3ACatalogTest(unittest.TestCase):
         self.assertFalse(match["is_online_purchasable"])
 
     # ------------------------------------------------------------------
+    # Canonical UOMs: seeded on summary, write endpoints locked
+    # ------------------------------------------------------------------
+    def test_canonical_uoms_seeded_and_writes_locked(self):
+        from app.services.metals_canonical_uoms import CANONICAL_METALS_UOM_CODES
+
+        # Custom non-canonical row should be deactivated by ensure
+        self.db.add(
+            MetalsUom(
+                code="custom-box",
+                label="Custom Box",
+                symbol="box",
+                sort_index=999,
+                is_active=True,
+            )
+        )
+        self.db.commit()
+
+        summary = self.client.get("/metals/catalog/libraries/summary")
+        self.assertEqual(summary.status_code, 200, summary.text)
+        uoms = summary.json()["uoms"]
+        codes = {u["code"] for u in uoms}
+        self.assertEqual(codes, set(CANONICAL_METALS_UOM_CODES))
+        self.assertTrue(all(u["is_active"] for u in uoms))
+
+        # Writes are locked even for admin/settings-write
+        self.assertEqual(
+            self.client.post(
+                "/metals/catalog/libraries/uoms",
+                json={"name": "Litre", "label": "Litre", "code": "l"},
+            ).status_code,
+            403,
+        )
+        any_id = uoms[0]["id"]
+        self.assertEqual(
+            self.client.put(
+                f"/metals/catalog/libraries/uoms/{any_id}",
+                json={"label": "Hacked", "code": uoms[0]["code"]},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.delete(f"/metals/catalog/libraries/uoms/{any_id}").status_code,
+            403,
+        )
+
+        # Non-canonical remains in DB but inactive
+        self.db.expire_all()
+        custom = self.db.query(MetalsUom).filter(MetalsUom.code == "custom-box").first()
+        self.assertIsNotNone(custom)
+        self.assertFalse(custom.is_active)
+
+    # ------------------------------------------------------------------
     # Migration runner prerequisite & idempotency check (isolated SQLite)
     # ------------------------------------------------------------------
     def test_phase3a_migration_prerequisites_and_idempotency(self):

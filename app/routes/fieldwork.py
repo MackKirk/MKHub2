@@ -122,6 +122,7 @@ def _default_settings_for_kind(kind: str) -> dict:
 def _normalize_pictures_folder(raw: Optional[str], *, kind: str) -> str:
     """Map legacy slugs / validate against R&M technical folders; fall back to kind default."""
     from ..services.form_engine import FIELDWORK_TECHNICAL_PHOTO_FOLDER_NAMES
+    from ..services.rm_pictures_folders import remap_legacy_pictures_folder_name
 
     default = _default_settings_for_kind(kind)["default_pictures_folder"]
     if not isinstance(raw, str) or not raw.strip():
@@ -132,6 +133,7 @@ def _normalize_pictures_folder(raw: Optional[str], *, kind: str) -> str:
         "invoice_photos": "Invoice Photos",
     }
     name = slug_map.get(name.lower(), name)
+    name = remap_legacy_pictures_folder_name(name) or name
     if name not in FIELDWORK_TECHNICAL_PHOTO_FOLDER_NAMES:
         return default
     return name

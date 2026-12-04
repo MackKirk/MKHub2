@@ -171,12 +171,15 @@ def _normalize_fieldwork_settings(raw: Any) -> Optional[dict]:
             out["require_min_photos"] = 0
     folder = raw.get("default_pictures_folder")
     if isinstance(folder, str) and folder.strip():
+        from ..services.rm_pictures_folders import remap_legacy_pictures_folder_name
+
         name = folder.strip()
         slug_map = {
             "proposal_photos": "Proposal Photos",
             "invoice_photos": "Invoice Photos",
         }
         name = slug_map.get(name.lower(), name)
+        name = remap_legacy_pictures_folder_name(name) or name
         if name not in FIELDWORK_TECHNICAL_PHOTO_FOLDER_NAMES:
             raise HTTPException(
                 status_code=400,

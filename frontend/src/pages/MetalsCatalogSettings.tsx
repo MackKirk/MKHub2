@@ -1,44 +1,96 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { Layers, Plus, Save, Search, Upload } from 'lucide-react';
+import { Layers, Pencil, Search, Trash2, Upload } from 'lucide-react';
 import LoadingOverlay from '@/components/LoadingOverlay';
+import { useConfirm } from '@/components/ConfirmProvider';
 import { api, withFileAccessToken } from '@/lib/api';
+import {
+  buildColourCatalogTree,
+  filterColoursForCatalogSearch,
+  pathFromColour,
+  uniqueSortedLabels,
+  type ColourCatalogPath,
+} from '@/lib/metalsColourCatalog';
 import { evaluatePermission } from '@/lib/permissionAccess';
 import { isAdminRole } from '@/lib/projectLinePermissionKeys';
 import {
   METALS_CATALOG_READ,
   METALS_CATALOG_SETTINGS_WRITE,
 } from '@/lib/productScope';
-import { type LibrariesSummary } from '@/lib/metalsCatalogTypes';
+import {
+  type CoatingItem,
+  type ColourItem,
+  type LibrariesSummary,
+  type MaterialItem,
+} from '@/lib/metalsCatalogTypes';
 import {
   AppBadge,
   AppButton,
   AppCard,
+  AppFormModal,
   AppInput,
+  AppListCreateItem,
   AppPageHeader,
   AppSelect,
   AppTabs,
+  uiBorders,
   uiCx,
+  uiLayout,
+  uiRadius,
   uiSpacing,
+  uiTypography,
 } from '@/components/ui';
 
-type LibTab = 'materials' | 'gauges' | 'coatings' | 'colours' | 'uoms' | 'services' | 'templates';
+type LibTab = 'colours' | 'materials' | 'coatings';
+type LibraryDeleteResult = { ok?: boolean; deleted?: boolean; deactivated?: boolean };
+type InlineCreateKind = 'coating' | 'material' | null;
+type ColourSection = {
+  key: string;
+  coatingKey: string;
+  coatingLabel: string;
+  materialKey: string;
+  materialLabel: string;
+  colours: ColourItem[];
+};
+
+const DEFAULT_SUPPLIER = 'Cascadia Metals';
 
 export default function MetalsCatalogSettings() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<LibTab>('materials');
+  const confirm = useConfirm();
+  const [tab, setTab] = useState<LibTab>('colours');
 
-  // Quick-add form states
   const [newName, setNewName] = useState('');
-  const [newCode, setNewCode] = useState('');
   const [newExtra1, setNewExtra1] = useState('');
   const [newExtra2, setNewExtra2] = useState('');
   const [colourSearch, setColourSearch] = useState('');
   const [colourReviewOnly, setColourReviewOnly] = useState(false);
+  const [listSearch, setListSearch] = useState('');
+  const [createListOpen, setCreateListOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const [path, setPath] = useState<Partial<ColourCatalogPath>>({});
+  const [addOpen, setAddOpen] = useState(false);
+  const [addSupplier, setAddSupplier] = useState(DEFAULT_SUPPLIER);
+  const [addCollection, setAddCollection] = useState('');
+  const [addCoatingId, setAddCoatingId] = useState('');
+  const [addMaterialId, setAddMaterialId] = useState('');
+  const [addName, setAddName] = useState('');
+  const [addSri, setAddSri] = useState('');
+  const [addSwatch, setAddSwatch] = useState<File | null>(null);
+
+  const [editMaterial, setEditMaterial] = useState<MaterialItem | null>(null);
+  const [editCoating, setEditCoating] = useState<CoatingItem | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editExtra1, setEditExtra1] = useState('');
+  const [editExtra2, setEditExtra2] = useState('');
+  const [editActive, setEditActive] = useState(true);
+
+  const [inlineCreateKind, setInlineCreateKind] = useState<InlineCreateKind>(null);
+  const [inlineName, setInlineName] = useState('');
 
   const { data: me } = useQuery({
     queryKey: ['me'],
@@ -71,12 +123,179 @@ export default function MetalsCatalogSettings() {
     await qc.invalidateQueries({ queryKey: ['metals-catalog-libraries-summary'] });
   }
 
-  function resetInputs() {
+  function resetListInputs() {
     setNewName('');
-    setNewCode('');
     setNewExtra1('');
     setNewExtra2('');
   }
+
+  function resetAddColourForm() {
+    const fallbackCoating =
+      path.coatingId && path.coatingId !== '__none__'
+        ? path.coatingId
+        : selectedCollection?.coatings[0]?.key && selectedCollection.coatings[0].key !== '__none__'
+          ? selectedCollection.coatings[0].key
+          : '';
+    const fallbackMaterial =
+      path.materialId && path.materialId !== '__none__'
+        ? path.materialId
+        : selectedCollection?.coatings
+            .flatMap((c) => c.materials)
+            .find((m) => m.key !== '__none__')?.key || '';
+    setAddSupplier(path.supplier || DEFAULT_SUPPLIER);
+    setAddCollection(path.collection || '');
+    setAddCoatingId(fallbackCoating);
+    setAddMaterialId(fallbackMaterial);
+    setAddName('');
+    setAddSri('');
+    setAddSwatch(null);
+  }
+
+  const filteredColours = useMemo(() => {
+    let list = summary?.colours || [];
+    if (colourReviewOnly) list = list.filter((c) => c.needs_swatch_review);
+    return filterColoursForCatalogSearch(
+      list,
+      colourSearch,
+      summary?.materials || [],
+      summary?.coatings || []
+    );
+  }, [summary, colourSearch, colourReviewOnly]);
+
+  const tree = useMemo(
+    () =>
+      buildColourCatalogTree(
+        filteredColours,
+        summary?.materials || [],
+        summary?.coatings || []
+      ),
+    [filteredColours, summary]
+  );
+
+  useEffect(() => {
+    if (!tree.suppliers.length) {
+      setPath({});
+      return;
+    }
+    setPath((prev) => {
+      const supplierNode =
+        tree.suppliers.find((s) => s.key === prev.supplier) || tree.suppliers[0];
+      const collectionNode =
+        supplierNode.collections.find((c) => c.key === prev.collection) ||
+        supplierNode.collections[0];
+      if (!collectionNode) {
+        return { supplier: supplierNode.key };
+      }
+
+      const coatingStillValid = collectionNode.coatings.some((c) => c.key === prev.coatingId);
+      const coatingId = coatingStillValid ? prev.coatingId : undefined;
+      const coatingNode = coatingId
+        ? collectionNode.coatings.find((c) => c.key === coatingId)
+        : undefined;
+
+      let materialId: string | undefined;
+      if (prev.materialId) {
+        if (coatingNode) {
+          materialId = coatingNode.materials.some((m) => m.key === prev.materialId)
+            ? prev.materialId
+            : undefined;
+        } else {
+          const existsAnywhere = collectionNode.coatings.some((c) =>
+            c.materials.some((m) => m.key === prev.materialId)
+          );
+          materialId = existsAnywhere ? prev.materialId : undefined;
+        }
+      }
+
+      return {
+        supplier: supplierNode.key,
+        collection: collectionNode.key,
+        ...(coatingId ? { coatingId } : {}),
+        ...(materialId ? { materialId } : {}),
+      };
+    });
+  }, [tree]);
+
+  const selectedSupplier = tree.suppliers.find((s) => s.key === path.supplier);
+  const selectedCollection = selectedSupplier?.collections.find((c) => c.key === path.collection);
+  const selectedCoating = selectedCollection?.coatings.find((c) => c.key === path.coatingId);
+  const selectedMaterialLabel = useMemo(() => {
+    if (!selectedCollection || !path.materialId) return null;
+    for (const coat of selectedCollection.coatings) {
+      const mat = coat.materials.find((m) => m.key === path.materialId);
+      if (mat) return mat.label;
+    }
+    return null;
+  }, [selectedCollection, path.materialId]);
+
+  const colourSections = useMemo((): ColourSection[] => {
+    if (!selectedCollection) return [];
+    const sections: ColourSection[] = [];
+    for (const coat of selectedCollection.coatings) {
+      if (path.coatingId && coat.key !== path.coatingId) continue;
+      for (const mat of coat.materials) {
+        if (path.materialId && mat.key !== path.materialId) continue;
+        if (!mat.colours.length) continue;
+        sections.push({
+          key: `${coat.key}::${mat.key}`,
+          coatingKey: coat.key,
+          coatingLabel: coat.label,
+          materialKey: mat.key,
+          materialLabel: mat.label,
+          colours: mat.colours,
+        });
+      }
+    }
+    return sections;
+  }, [selectedCollection, path.coatingId, path.materialId]);
+
+  const totalSwatches = useMemo(
+    () => colourSections.reduce((sum, s) => sum + s.colours.length, 0),
+    [colourSections]
+  );
+
+  const showSupplierFilter = tree.suppliers.length > 1;
+  const collectionsForSupplier = selectedSupplier?.collections || [];
+  const coatingsForCollection = selectedCollection?.coatings || [];
+  const materialsForFilter = useMemo(() => {
+    if (!selectedCollection) return [];
+    const source = path.coatingId
+      ? selectedCollection.coatings.filter((c) => c.key === path.coatingId)
+      : selectedCollection.coatings;
+    const map = new Map<string, { key: string; label: string; colours: ColourItem[] }>();
+    for (const coat of source) {
+      for (const mat of coat.materials) {
+        const existing = map.get(mat.key);
+        if (!existing) {
+          map.set(mat.key, {
+            key: mat.key,
+            label: mat.label,
+            colours: [...mat.colours],
+          });
+        } else {
+          existing.colours.push(...mat.colours);
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [selectedCollection, path.coatingId]);
+
+  const showMultipleCoatings = coatingsForCollection.length > 1;
+  const showMultipleMaterialsInView = colourSections.length > 1;
+
+  const collectionOptions = useMemo(
+    () => uniqueSortedLabels((summary?.colours || []).map((c) => c.collection)),
+    [summary]
+  );
+
+  const activeCoatings = useMemo(
+    () => (summary?.coatings || []).filter((c) => c.is_active),
+    [summary]
+  );
+  const activeMaterials = useMemo(
+    () => (summary?.materials || []).filter((m) => m.is_active),
+    [summary]
+  );
 
   async function handleQuickCreate() {
     if (!newName.trim()) {
@@ -88,52 +307,18 @@ export default function MetalsCatalogSettings() {
       if (tab === 'materials') {
         await api('POST', '/metals/catalog/libraries/materials', {
           name: newName.trim(),
-          code: newCode.trim() || null,
           description: newExtra1.trim() || null,
-        });
-      } else if (tab === 'gauges') {
-        await api('POST', '/metals/catalog/libraries/gauges', {
-          label: newName.trim(),
-          code: newCode.trim() || null,
-          thickness_in: newExtra1 ? Number(newExtra1) : null,
-          thickness_mm: newExtra2 ? Number(newExtra2) : null,
         });
       } else if (tab === 'coatings') {
         await api('POST', '/metals/catalog/libraries/coatings', {
           name: newName.trim(),
-          code: newCode.trim() || null,
           supplier: newExtra1.trim() || null,
           finish_type: newExtra2.trim() || null,
         });
-      } else if (tab === 'colours') {
-        await api('POST', '/metals/catalog/libraries/colours', {
-          name: newName.trim(),
-          supplier: newExtra1.trim() || 'Cascadia Metals',
-          collection: newExtra2.trim() || null,
-          needs_swatch_review: true,
-        });
-      } else if (tab === 'uoms') {
-        await api('POST', '/metals/catalog/libraries/uoms', {
-          label: newName.trim(),
-          code: newCode.trim() || null,
-          symbol: newExtra1.trim() || null,
-        });
-      } else if (tab === 'services') {
-        await api('POST', '/metals/catalog/libraries/services', {
-          name: newName.trim(),
-          code: newCode.trim() || null,
-          description: newExtra1.trim() || null,
-        });
-      } else if (tab === 'templates') {
-        await api('POST', '/metals/catalog/libraries/templates', {
-          name: newName.trim(),
-          code: newCode.trim() || null,
-          description: newExtra1.trim() || null,
-          config_json: {},
-        });
       }
       toast.success('Library item created');
-      resetInputs();
+      resetListInputs();
+      setCreateListOpen(false);
       await refresh();
     } catch (e: any) {
       toast.error(e?.message || 'Failed to create item');
@@ -142,40 +327,126 @@ export default function MetalsCatalogSettings() {
     }
   }
 
-  async function toggleMaterialCompat(
-    materialId: string,
-    kind: 'gauge' | 'coating',
-    targetId: string
-  ) {
-    if (!summary || !canEditSettings) return;
-    const currentGauges = summary.material_gauges
-      .filter((x) => x.material_id === materialId)
-      .map((x) => x.gauge_id);
-    const currentCoatings = summary.material_coatings
-      .filter((x) => x.material_id === materialId)
-      .map((x) => x.coating_id);
+  const listSearchNeedle = listSearch.trim().toLowerCase();
+  const filteredMaterials = useMemo(() => {
+    const rows = summary?.materials || [];
+    if (!listSearchNeedle) return rows;
+    return rows.filter(
+      (m) =>
+        m.name.toLowerCase().includes(listSearchNeedle) ||
+        (m.description || '').toLowerCase().includes(listSearchNeedle) ||
+        m.code.toLowerCase().includes(listSearchNeedle)
+    );
+  }, [summary, listSearchNeedle]);
+  const filteredCoatings = useMemo(() => {
+    const rows = summary?.coatings || [];
+    if (!listSearchNeedle) return rows;
+    return rows.filter(
+      (c) =>
+        c.name.toLowerCase().includes(listSearchNeedle) ||
+        (c.supplier || '').toLowerCase().includes(listSearchNeedle) ||
+        (c.finish_type || '').toLowerCase().includes(listSearchNeedle) ||
+        c.code.toLowerCase().includes(listSearchNeedle)
+    );
+  }, [summary, listSearchNeedle]);
+  const createListLabel = tab === 'materials' ? 'Add Material' : 'Add Coating';
 
-    let nextGauges = currentGauges;
-    let nextCoatings = currentCoatings;
-    if (kind === 'gauge') {
-      nextGauges = currentGauges.includes(targetId)
-        ? currentGauges.filter((x) => x !== targetId)
-        : [...currentGauges, targetId];
-    } else {
-      nextCoatings = currentCoatings.includes(targetId)
-        ? currentCoatings.filter((x) => x !== targetId)
-        : [...currentCoatings, targetId];
+  const listSearchPlaceholder =
+    tab === 'materials' ? 'Search materials...' : 'Search coatings...';
+
+  function openEditMaterial(row: MaterialItem) {
+    setEditCoating(null);
+    setEditMaterial(row);
+    setEditName(row.name);
+    setEditExtra1(row.description || '');
+    setEditExtra2('');
+    setEditActive(row.is_active);
+  }
+
+  function openEditCoating(row: CoatingItem) {
+    setEditMaterial(null);
+    setEditCoating(row);
+    setEditName(row.name);
+    setEditExtra1(row.supplier || '');
+    setEditExtra2(row.finish_type || '');
+    setEditActive(row.is_active);
+  }
+
+  async function handleSaveEdit() {
+    if (!editName.trim()) {
+      toast.error('Name is required');
+      return;
     }
-
+    setBusy(true);
     try {
-      await api('PUT', `/metals/catalog/libraries/materials/${materialId}/compatibility`, {
-        gauge_ids: nextGauges,
-        coating_ids: nextCoatings,
-      });
-      toast.success('Compatibility updated');
+      if (editMaterial) {
+        await api('PUT', `/metals/catalog/libraries/materials/${editMaterial.id}`, {
+          name: editName.trim(),
+          code: editMaterial.code,
+          description: editExtra1.trim() || null,
+          sort_index: editMaterial.sort_index,
+          is_active: editActive,
+        });
+        toast.success('Material updated');
+      } else if (editCoating) {
+        await api('PUT', `/metals/catalog/libraries/coatings/${editCoating.id}`, {
+          name: editName.trim(),
+          code: editCoating.code,
+          supplier: editExtra1.trim() || null,
+          finish_type: editExtra2.trim() || null,
+          description: editCoating.description || null,
+          sort_index: editCoating.sort_index,
+          is_active: editActive,
+        });
+        toast.success('Coating updated');
+      }
+      setEditMaterial(null);
+      setEditCoating(null);
       await refresh();
     } catch (e: any) {
-      toast.error(e?.message || 'Failed to update compatibility');
+      toast.error(e?.message || 'Failed to save');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveMaterial(row: MaterialItem) {
+    const ok = await confirm({
+      title: `Remove material “${row.name}”?`,
+      message:
+        'If it is unused it will be deleted. If colours or products still reference it, it will be deactivated instead.',
+      confirmText: 'Remove',
+    });
+    if (ok !== 'confirm') return;
+    try {
+      const result = await api<LibraryDeleteResult>(
+        'DELETE',
+        `/metals/catalog/libraries/materials/${row.id}`
+      );
+      toast.success(result?.deleted ? 'Material deleted' : 'Material deactivated');
+      await refresh();
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to remove material');
+    }
+  }
+
+  async function handleRemoveCoating(row: CoatingItem) {
+    const ok = await confirm({
+      title: `Remove coating “${row.name}”?`,
+      message:
+        'If it is unused it will be deleted. If colours or products still reference it, it will be deactivated instead.',
+      confirmText: 'Remove',
+    });
+    if (ok !== 'confirm') return;
+    try {
+      const result = await api<LibraryDeleteResult>(
+        'DELETE',
+        `/metals/catalog/libraries/coatings/${row.id}`
+      );
+      toast.success(result?.deleted ? 'Coating deleted' : 'Coating deactivated');
+      await refresh();
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to remove coating');
     }
   }
 
@@ -192,375 +463,788 @@ export default function MetalsCatalogSettings() {
     }
   }
 
-  const filteredColours = useMemo(() => {
-    const list = summary?.colours || [];
-    return list.filter((c) => {
-      if (colourReviewOnly && !c.needs_swatch_review) return false;
-      if (colourSearch.trim()) {
-        const q = colourSearch.trim().toLowerCase();
-        const hay = `${c.name} ${c.collection || ''} ${c.supplier || ''} ${c.import_key}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  async function handleAddColour() {
+    if (!addName.trim()) {
+      toast.error('Colour name is required');
+      return;
+    }
+    if (!addMaterialId || !addCoatingId) {
+      toast.error('Material and coating are required');
+      return;
+    }
+    setBusy(true);
+    try {
+      const created = await api<ColourItem>('POST', '/metals/catalog/libraries/colours', {
+        name: addName.trim(),
+        supplier: addSupplier.trim() || DEFAULT_SUPPLIER,
+        collection: addCollection.trim() || null,
+        material_id: addMaterialId,
+        coating_id: addCoatingId,
+        sri_value: addSri.trim() || null,
+        needs_swatch_review: !addSwatch,
+      });
+      if (addSwatch) {
+        const fd = new FormData();
+        fd.append('file', addSwatch);
+        await api('POST', `/metals/catalog/libraries/colours/${created.id}/swatch`, fd);
       }
-      return true;
-    });
-  }, [summary, colourSearch, colourReviewOnly]);
+      toast.success('Colour created');
+      setAddOpen(false);
+      resetAddColourForm();
+      await refresh();
+      setPath(pathFromColour(created));
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to create colour');
+    } finally {
+      setBusy(false);
+    }
+  }
 
-  const tabItems: { id: LibTab; label: string; count: number }[] = [
-    { id: 'materials', label: 'Materials & Compatibility', count: summary?.materials.length ?? 0 },
-    { id: 'gauges', label: 'Gauges', count: summary?.gauges.length ?? 0 },
-    { id: 'coatings', label: 'Coatings', count: summary?.coatings.length ?? 0 },
-    { id: 'colours', label: 'Colours', count: summary?.colours.length ?? 0 },
-    { id: 'uoms', label: 'Units (UOM)', count: summary?.uoms.length ?? 0 },
-    { id: 'services', label: 'Optional Services', count: summary?.optional_services.length ?? 0 },
-    { id: 'templates', label: 'Templates', count: summary?.templates.length ?? 0 },
+  function openInlineCreate(kind: 'coating' | 'material', searchQuery: string) {
+    setInlineCreateKind(kind);
+    setInlineName(searchQuery.trim());
+  }
+
+  async function handleInlineCreate() {
+    if (!inlineCreateKind) return;
+    if (!inlineName.trim()) {
+      toast.error('Name is required');
+      return;
+    }
+    setBusy(true);
+    try {
+      if (inlineCreateKind === 'coating') {
+        const created = await api<CoatingItem>('POST', '/metals/catalog/libraries/coatings', {
+          name: inlineName.trim(),
+        });
+        await refresh();
+        setAddCoatingId(created.id);
+        toast.success('Coating created');
+      } else {
+        const created = await api<MaterialItem>('POST', '/metals/catalog/libraries/materials', {
+          name: inlineName.trim(),
+        });
+        await refresh();
+        setAddMaterialId(created.id);
+        toast.success('Material created');
+      }
+      setInlineCreateKind(null);
+      setInlineName('');
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to create');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const tabItems = [
+    { id: 'colours' as const, label: 'Colour Catalog', count: summary?.colours.length ?? 0 },
+    { id: 'materials' as const, label: 'Materials', count: summary?.materials.length ?? 0 },
+    { id: 'coatings' as const, label: 'Coatings', count: summary?.coatings.length ?? 0 },
   ];
+
+  if (!canRead) {
+    return (
+      <div className={uiCx('w-full min-w-0', uiSpacing.pageStack)}>
+        <AppPageHeader title="Catalog Settings" icon={<Layers className="h-4 w-4" />} />
+        <AppCard bodyClassName={uiSpacing.cardPadding}>
+          <p className={uiTypography.body}>You do not have permission to view catalog libraries.</p>
+        </AppCard>
+      </div>
+    );
+  }
+
+  const listTab = tab === 'materials' || tab === 'coatings';
 
   return (
     <div className={uiCx('w-full min-w-0', uiSpacing.pageStack, 'min-h-full bg-gray-50')}>
       <AppPageHeader
-        title="Shared Catalog Libraries"
-        subtitle="Manage reusable Materials, Material-Gauge & Material-Coating compatibility, Coatings, Cascadia Colours, UOMs, Optional Services, and Templates."
+        title="Color Catalog"
+        subtitle="Browse by collection, refine by coating/material when needed, and manage library materials/coatings."
         icon={<Layers className="h-4 w-4" />}
         onBack={() => navigate('/metals/products')}
         backLabel="Back to Products"
       />
 
-      {/* Library Sub-Tabs */}
-      <AppTabs
-        tabs={tabItems.map((t) => ({ key: t.id, label: t.label, count: t.count }))}
-        value={tab}
-        onChange={(nextKey) => {
-          setTab(nextKey as LibTab);
-          resetInputs();
-        }}
-      />
-
-      {/* Quick Create Bar */}
-      {canEditSettings && (
-        <AppCard className="p-4">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
-            <div className="md:col-span-3">
-              <AppInput
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder={
-                  tab === 'gauges'
-                    ? 'Gauge label (e.g. 24 ga)'
-                    : tab === 'uoms'
-                      ? 'UOM label (e.g. Linear Foot)'
-                      : 'Name *'
-                }
-              />
-            </div>
-            {tab !== 'colours' && (
-              <div className="md:col-span-2">
-                <AppInput
-                  value={newCode}
-                  onChange={(e) => setNewCode(e.target.value)}
-                  placeholder="Code (auto)"
-                />
-              </div>
-            )}
-            <div className="md:col-span-3">
-              <AppInput
-                value={newExtra1}
-                onChange={(e) => setNewExtra1(e.target.value)}
-                placeholder={
-                  tab === 'gauges'
-                    ? 'Thickness in (optional)'
-                    : tab === 'coatings' || tab === 'colours'
-                      ? 'Supplier (e.g. Cascadia Metals)'
-                      : tab === 'uoms'
-                        ? 'Symbol (e.g. ft)'
-                        : 'Description (optional)'
-                }
-              />
-            </div>
-            {(tab === 'gauges' || tab === 'coatings' || tab === 'colours') && (
-              <div className="md:col-span-2">
-                <AppInput
-                  value={newExtra2}
-                  onChange={(e) => setNewExtra2(e.target.value)}
-                  placeholder={
-                    tab === 'gauges'
-                      ? 'Thickness mm'
-                      : tab === 'coatings'
-                        ? 'Finish type'
-                        : 'Collection'
-                  }
-                />
-              </div>
-            )}
-            <div className="md:col-span-2 flex justify-end">
-              <AppButton variant="primary" size="sm" disabled={busy} onClick={handleQuickCreate}>
-                <Plus className="w-4 h-4 mr-1" />
-                Add
-              </AppButton>
-            </div>
-          </div>
-        </AppCard>
-      )}
-
       <LoadingOverlay isLoading={isLoading}>
-      <div className="relative min-h-[260px]">
+        <div className={uiSpacing.sectionStack}>
+          <AppTabs
+            tabs={tabItems.map((t) => ({ key: t.id, label: t.label, count: t.count }))}
+            value={tab}
+            onChange={(nextKey) => {
+              setTab(nextKey as LibTab);
+              resetListInputs();
+              setListSearch('');
+              setCreateListOpen(false);
+            }}
+          />
 
-        {/* MATERIALS + EXPLICIT COMPATIBILITY MATRIX */}
-        {tab === 'materials' && (
-          <div className="space-y-3">
-            {(summary?.materials || []).map((mat) => {
-              const matGauges = new Set(
-                (summary?.material_gauges || [])
-                  .filter((x) => x.material_id === mat.id)
-                  .map((x) => x.gauge_id)
-              );
-              const matCoatings = new Set(
-                (summary?.material_coatings || [])
-                  .filter((x) => x.material_id === mat.id)
-                  .map((x) => x.coating_id)
-              );
-              return (
-                <AppCard key={mat.id} className="p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="font-bold text-gray-900">{mat.name}</span>
-                      <span className="ml-2 text-xs font-mono text-gray-500">{mat.code}</span>
-                    </div>
-                    <AppBadge variant={mat.is_active ? 'success' : 'neutral'}>
-                      {mat.is_active ? 'Active' : 'Inactive'}
-                    </AppBadge>
+          {tab === 'colours' && (
+            <>
+              <AppCard bodyClassName={uiSpacing.cardPadding}>
+                <div className={uiCx(uiLayout.actionsRow, 'flex-wrap items-stretch gap-3')}>
+                  <div className="min-w-0 flex-1">
+                    <AppInput
+                      value={colourSearch}
+                      onChange={(e) => setColourSearch(e.target.value)}
+                      placeholder="Search colours, collection, material..."
+                      leftIcon={<Search className="h-4 w-4" />}
+                      aria-label="Search colours"
+                    />
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-gray-100">
-                    <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
-                        Explicitly Compatible Coatings
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(summary?.coatings || []).map((c) => {
-                          const on = matCoatings.has(c.id);
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              disabled={!canEditSettings}
-                              onClick={() => toggleMaterialCompat(mat.id, 'coating', c.id)}
-                              className={uiCx(
-                                'px-2.5 py-1 rounded text-xs border transition-colors',
-                                on
-                                  ? 'bg-gray-900 text-white border-gray-900'
-                                  : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
-                              )}
-                            >
-                              {c.name}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
-                        Explicitly Compatible Gauges
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(summary?.gauges || []).map((g) => {
-                          const on = matGauges.has(g.id);
-                          return (
-                            <button
-                              key={g.id}
-                              type="button"
-                              disabled={!canEditSettings}
-                              onClick={() => toggleMaterialCompat(mat.id, 'gauge', g.id)}
-                              className={uiCx(
-                                'px-2.5 py-1 rounded text-xs border transition-colors',
-                                on
-                                  ? 'bg-gray-900 text-white border-gray-900'
-                                  : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
-                              )}
-                            >
-                              {g.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                  <div className="w-full sm:w-56">
+                    <AppSelect
+                      value={colourReviewOnly ? 'review' : 'all'}
+                      onChange={(e) => setColourReviewOnly(e.target.value === 'review')}
+                      options={[
+                        { value: 'all', label: 'All colours' },
+                        { value: 'review', label: 'Needs swatch review' },
+                      ]}
+                      aria-label="Colour review filter"
+                    />
                   </div>
-                </AppCard>
-              );
-            })}
-          </div>
-        )}
-
-        {/* COLOURS */}
-        {tab === 'colours' && (
-          <AppCard className="p-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="w-72">
-                  <AppInput
-                    value={colourSearch}
-                    onChange={(e) => setColourSearch(e.target.value)}
-                    placeholder="Search colours, collection, supplier..."
-                    leftIcon={<Search className="h-4 w-4" />}
-                  />
                 </div>
-                <div className="w-52">
-                  <AppSelect
-                    value={colourReviewOnly ? 'review' : 'all'}
-                    onChange={(e) => setColourReviewOnly(e.target.value === 'review')}
-                    options={[
-                      { value: 'all', label: 'All Colours' },
-                      { value: 'review', label: 'Needs Swatch Review Only' },
-                    ]}
-                  />
-                </div>
-              </div>
-              <span className="text-xs text-gray-500">Showing {filteredColours.length} colour(s)</span>
-            </div>
+              </AppCard>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {filteredColours.map((col) => (
-                <div
-                  key={col.id}
-                  className="border border-gray-200 rounded-lg p-3 flex items-center gap-3 bg-white"
-                >
-                  <div
-                    className="w-14 h-14 rounded border border-gray-200 shrink-0 overflow-hidden bg-gray-100 flex items-center justify-center"
-                    style={col.hex_code ? { backgroundColor: col.hex_code } : undefined}
-                  >
-                    {col.swatch_image_url ? (
-                      <img
-                        src={withFileAccessToken(col.swatch_image_url)}
-                        alt={col.name}
-                        className="w-full h-full object-cover"
+              {canEditSettings && (
+                <AppListCreateItem
+                  label="Add Colour"
+                  layout="row"
+                  className="w-full"
+                  onClick={() => {
+                    resetAddColourForm();
+                    setAddOpen(true);
+                  }}
+                />
+              )}
+
+              <AppCard bodyClassName={uiSpacing.sectionStack}>
+                {showSupplierFilter && (
+                  <div className={uiCx(uiLayout.actionsRow, 'items-center')}>
+                    <span className={uiTypography.overline}>Supplier</span>
+                    <div className="w-full max-w-xs">
+                      <AppSelect
+                        value={path.supplier || ''}
+                        onChange={(e) => setPath({ supplier: e.target.value })}
+                        options={tree.suppliers.map((s) => ({
+                          value: s.key,
+                          label: s.label,
+                        }))}
                       />
-                    ) : (
-                      <span className="text-[10px] text-gray-400">No Img</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className={uiSpacing.sectionStack}>
+                  <div className={uiCx(uiLayout.actionsRow, 'justify-between items-end')}>
+                    <div>
+                      <div className={uiTypography.overline}>Collection</div>
+                      <p className={uiTypography.helper}>
+                        Pick a collection, then refine by coating or material if needed.
+                      </p>
+                    </div>
+                    {(path.supplier || path.collection) && (
+                      <p className="text-xs text-gray-500 truncate max-w-[50%] text-right">
+                        {[
+                          showSupplierFilter ? path.supplier : null,
+                          path.collection,
+                          selectedCoating?.label,
+                          selectedMaterialLabel,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
                     )}
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-sm text-gray-900 truncate">{col.name}</div>
-                    <div className="text-xs text-gray-500 truncate">
-                      {col.supplier || 'Standard'} {col.collection ? `· ${col.collection}` : ''}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                      {col.sri_value && <AppBadge variant="neutral">SRI {col.sri_value}</AppBadge>}
-                      {col.needs_swatch_review && (
-                        <AppBadge variant="warning">Needs Swatch Review</AppBadge>
-                      )}
-                      {canEditSettings && (
-                        <label className="cursor-pointer text-[11px] font-semibold text-brand-red hover:underline inline-flex items-center gap-1">
-                          <Upload className="w-3 h-3" /> Swatch
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) => {
-                              handleUploadSwatch(col.id, e.target.files?.[0] || null);
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
-                      )}
-                    </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {collectionsForSupplier.map((c) => {
+                      const colourCount = c.coatings.reduce(
+                        (sum, coat) =>
+                          sum + coat.materials.reduce((n, mat) => n + mat.colours.length, 0),
+                        0
+                      );
+                      const selected = path.collection === c.key;
+                      return (
+                        <button
+                          key={c.key}
+                          type="button"
+                          onClick={() =>
+                            setPath({
+                              supplier: path.supplier || selectedSupplier?.key,
+                              collection: c.key,
+                            })
+                          }
+                          className={uiCx(
+                            'inline-flex items-center gap-2 px-3 py-2 border text-sm transition-colors',
+                            uiRadius.control,
+                            selected
+                              ? 'border-brand-red bg-red-50 text-gray-900 font-semibold'
+                              : uiCx(uiBorders.subtle, 'bg-white hover:bg-gray-50 text-gray-700')
+                          )}
+                        >
+                          <span>{c.label}</span>
+                          <span
+                            className={uiCx(
+                              'text-[11px] tabular-nums',
+                              selected ? 'text-brand-red' : 'text-gray-400'
+                            )}
+                          >
+                            {colourCount}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {!collectionsForSupplier.length && (
+                      <p className={uiTypography.helper}>No colours match these filters.</p>
+                    )}
                   </div>
                 </div>
-              ))}
-            </div>
-          </AppCard>
-        )}
 
-        {/* SIMPLE LIST TABLES FOR GAUGES / COATINGS / UOMS / SERVICES / TEMPLATES */}
-        {(tab === 'gauges' ||
-          tab === 'coatings' ||
-          tab === 'uoms' ||
-          tab === 'services' ||
-          tab === 'templates') && (
-          <AppCard className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200 text-sm">
-              <thead className="bg-gray-50 text-[11px] uppercase tracking-wider text-gray-500">
-                <tr>
-                  <th className="px-4 py-3 text-left font-semibold">Name / Label</th>
-                  <th className="px-3 py-3 text-left font-semibold">Code</th>
-                  <th className="px-3 py-3 text-left font-semibold">Details</th>
-                  <th className="px-3 py-3 text-left font-semibold">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {tab === 'gauges' &&
-                  (summary?.gauges || []).map((g) => (
-                    <tr key={g.id}>
-                      <td className="px-4 py-2.5 font-semibold text-gray-900">{g.label}</td>
-                      <td className="px-3 py-2.5 font-mono text-xs text-gray-600">{g.code}</td>
-                      <td className="px-3 py-2.5 text-xs text-gray-600">
-                        {g.thickness_in != null ? `${g.thickness_in} in` : '—'}
-                        {g.thickness_mm != null ? ` (${g.thickness_mm} mm)` : ''}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <AppBadge variant={g.is_active ? 'success' : 'neutral'}>
-                          {g.is_active ? 'Active' : 'Inactive'}
-                        </AppBadge>
-                      </td>
-                    </tr>
+                {!!selectedCollection && (
+                  <div className={uiCx(uiLayout.actionsRow, 'items-end')}>
+                    <div className="w-full max-w-xs">
+                      <AppSelect
+                        label="Coating"
+                        value={path.coatingId || ''}
+                        onChange={(e) =>
+                          setPath({
+                            supplier: path.supplier,
+                            collection: path.collection,
+                            ...(e.target.value ? { coatingId: e.target.value } : {}),
+                          })
+                        }
+                        options={[
+                          { value: '', label: 'All coatings' },
+                          ...coatingsForCollection.map((c) => ({
+                            value: c.key,
+                            label: c.label,
+                          })),
+                        ]}
+                      />
+                    </div>
+                    <div className="w-full max-w-xs">
+                      <AppSelect
+                        label="Material"
+                        value={path.materialId || ''}
+                        onChange={(e) =>
+                          setPath({
+                            supplier: path.supplier,
+                            collection: path.collection,
+                            ...(path.coatingId ? { coatingId: path.coatingId } : {}),
+                            ...(e.target.value ? { materialId: e.target.value } : {}),
+                          })
+                        }
+                        options={[
+                          { value: '', label: 'All materials' },
+                          ...materialsForFilter.map((m) => ({
+                            value: m.key,
+                            label: `${m.label} (${m.colours.length})`,
+                          })),
+                        ]}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className={uiSpacing.sectionStack}>
+                  <div>
+                    <h2 className={uiTypography.sectionTitle}>
+                      {path.collection || 'Colours'}
+                    </h2>
+                    <p className={uiTypography.helper}>
+                      {totalSwatches} swatch{totalSwatches === 1 ? '' : 'es'}
+                      {selectedCoating || selectedMaterialLabel
+                        ? ` · ${[selectedCoating?.label, selectedMaterialLabel]
+                            .filter(Boolean)
+                            .join(' · ')}`
+                        : showMultipleCoatings || showMultipleMaterialsInView
+                          ? ' · grouped by coating / material'
+                          : ''}
+                    </p>
+                  </div>
+
+                  {colourSections.map((section) => (
+                    <div key={section.key} className={uiSpacing.sectionStack}>
+                      <div className={uiCx(uiLayout.actionsRow, 'justify-between items-baseline')}>
+                        <div>
+                          <h3 className="text-sm font-semibold text-gray-900">
+                            {showMultipleCoatings || !path.coatingId
+                              ? `${section.coatingLabel} · ${section.materialLabel}`
+                              : section.materialLabel}
+                          </h3>
+                          <p className={uiTypography.helper}>
+                            {section.colours.length} colour
+                            {section.colours.length === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
+                        {section.colours.map((col) => (
+                          <div
+                            key={col.id}
+                            className={uiCx(
+                              uiBorders.subtle,
+                              uiRadius.control,
+                              'p-2 flex items-center gap-2.5 bg-white'
+                            )}
+                          >
+                            <div
+                              className="w-10 h-10 rounded border border-gray-200 shrink-0 overflow-hidden bg-gray-100 flex items-center justify-center"
+                              style={
+                                col.hex_code ? { backgroundColor: col.hex_code } : undefined
+                              }
+                            >
+                              {col.swatch_image_url ? (
+                                <img
+                                  src={withFileAccessToken(col.swatch_image_url)}
+                                  alt={col.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <span className="text-[9px] text-gray-400">N/A</span>
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="font-medium text-sm text-gray-900 truncate">
+                                {col.name}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                {col.sri_value && (
+                                  <AppBadge variant="neutral">SRI {col.sri_value}</AppBadge>
+                                )}
+                                {col.needs_swatch_review && (
+                                  <AppBadge variant="warning">Review</AppBadge>
+                                )}
+                                {canEditSettings && (
+                                  <label className="cursor-pointer text-[11px] font-semibold text-brand-red hover:underline inline-flex items-center gap-1">
+                                    <Upload className="w-3 h-3" /> Swatch
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        void handleUploadSwatch(
+                                          col.id,
+                                          e.target.files?.[0] || null
+                                        );
+                                        e.target.value = '';
+                                      }}
+                                    />
+                                  </label>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   ))}
-                {tab === 'coatings' &&
-                  (summary?.coatings || []).map((c) => (
-                    <tr key={c.id}>
-                      <td className="px-4 py-2.5 font-semibold text-gray-900">{c.name}</td>
-                      <td className="px-3 py-2.5 font-mono text-xs text-gray-600">{c.code}</td>
-                      <td className="px-3 py-2.5 text-xs text-gray-600">
-                        {[c.supplier, c.finish_type].filter(Boolean).join(' · ') || '—'}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <AppBadge variant={c.is_active ? 'success' : 'neutral'}>
-                          {c.is_active ? 'Active' : 'Inactive'}
-                        </AppBadge>
-                      </td>
+
+                  {!colourSections.length && (
+                    <p className={uiTypography.helper}>
+                      {collectionsForSupplier.length
+                        ? 'No swatches in this selection.'
+                        : 'No colours match these filters.'}
+                    </p>
+                  )}
+                </div>
+              </AppCard>
+            </>
+          )}
+
+          {listTab && (
+            <>
+              <AppCard bodyClassName={uiSpacing.cardPadding}>
+                <div className={uiCx(uiLayout.actionsRow, 'flex-wrap items-stretch gap-3')}>
+                  <div className="min-w-0 flex-1">
+                    <AppInput
+                      value={listSearch}
+                      onChange={(e) => setListSearch(e.target.value)}
+                      placeholder={listSearchPlaceholder}
+                      leftIcon={<Search className="h-4 w-4" />}
+                      aria-label={listSearchPlaceholder}
+                    />
+                  </div>
+                </div>
+              </AppCard>
+
+              {canEditSettings && (
+                <AppListCreateItem
+                  label={createListLabel}
+                  layout="row"
+                  className="w-full"
+                  onClick={() => {
+                    resetListInputs();
+                    setCreateListOpen(true);
+                  }}
+                />
+              )}
+
+              <AppCard className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-gray-200 text-sm">
+                  <thead className="bg-gray-50 text-[11px] uppercase tracking-wider text-gray-500">
+                    <tr>
+                      <th className="px-4 py-2 text-left">Name</th>
+                      <th className="px-4 py-2 text-left">
+                        {tab === 'materials' ? 'Description' : 'Supplier / Finish'}
+                      </th>
+                      <th className="px-4 py-2 text-left">Status</th>
+                      {canEditSettings && (
+                        <th className="px-4 py-2 text-right">Actions</th>
+                      )}
                     </tr>
-                  ))}
-                {tab === 'uoms' &&
-                  (summary?.uoms || []).map((u) => (
-                    <tr key={u.id}>
-                      <td className="px-4 py-2.5 font-semibold text-gray-900">{u.label}</td>
-                      <td className="px-3 py-2.5 font-mono text-xs text-gray-600">{u.code}</td>
-                      <td className="px-3 py-2.5 text-xs text-gray-600">{u.symbol || '—'}</td>
-                      <td className="px-3 py-2.5">
-                        <AppBadge variant={u.is_active ? 'success' : 'neutral'}>
-                          {u.is_active ? 'Active' : 'Inactive'}
-                        </AppBadge>
-                      </td>
-                    </tr>
-                  ))}
-                {tab === 'services' &&
-                  (summary?.optional_services || []).map((s) => (
-                    <tr key={s.id}>
-                      <td className="px-4 py-2.5 font-semibold text-gray-900">{s.name}</td>
-                      <td className="px-3 py-2.5 font-mono text-xs text-gray-600">{s.code}</td>
-                      <td className="px-3 py-2.5 text-xs text-gray-600">{s.description || '—'}</td>
-                      <td className="px-3 py-2.5">
-                        <AppBadge variant={s.is_active ? 'success' : 'neutral'}>
-                          {s.is_active ? 'Active' : 'Inactive'}
-                        </AppBadge>
-                      </td>
-                    </tr>
-                  ))}
-                {tab === 'templates' &&
-                  (summary?.templates || []).map((t) => (
-                    <tr key={t.id}>
-                      <td className="px-4 py-2.5 font-semibold text-gray-900">{t.name}</td>
-                      <td className="px-3 py-2.5 font-mono text-xs text-gray-600">{t.code}</td>
-                      <td className="px-3 py-2.5 text-xs text-gray-600">{t.description || '—'}</td>
-                      <td className="px-3 py-2.5">
-                        <AppBadge variant={t.is_active ? 'success' : 'neutral'}>
-                          {t.is_active ? 'Active' : 'Inactive'}
-                        </AppBadge>
-                      </td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </AppCard>
-        )}
-      </div>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 bg-white">
+                    {tab === 'materials' &&
+                      filteredMaterials.map((m) => (
+                        <tr key={m.id}>
+                          <td className="px-4 py-2 font-medium text-gray-900">{m.name}</td>
+                          <td className="px-4 py-2 text-gray-600">{m.description || '—'}</td>
+                          <td className="px-4 py-2">
+                            <AppBadge variant={m.is_active ? 'success' : 'neutral'}>
+                              {m.is_active ? 'Active' : 'Inactive'}
+                            </AppBadge>
+                          </td>
+                          {canEditSettings && (
+                            <td className="px-4 py-2">
+                              <div className={uiCx(uiLayout.actionsRow, 'justify-end')}>
+                                <AppButton
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => openEditMaterial(m)}
+                                  title="Edit"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </AppButton>
+                                <AppButton
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => void handleRemoveMaterial(m)}
+                                  title="Remove"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-red-600" />
+                                </AppButton>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    {tab === 'coatings' &&
+                      filteredCoatings.map((c) => (
+                        <tr key={c.id}>
+                          <td className="px-4 py-2 font-medium text-gray-900">{c.name}</td>
+                          <td className="px-4 py-2 text-gray-600">
+                            {[c.supplier, c.finish_type].filter(Boolean).join(' · ') || '—'}
+                          </td>
+                          <td className="px-4 py-2">
+                            <AppBadge variant={c.is_active ? 'success' : 'neutral'}>
+                              {c.is_active ? 'Active' : 'Inactive'}
+                            </AppBadge>
+                          </td>
+                          {canEditSettings && (
+                            <td className="px-4 py-2">
+                              <div className={uiCx(uiLayout.actionsRow, 'justify-end')}>
+                                <AppButton
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => openEditCoating(c)}
+                                  title="Edit"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </AppButton>
+                                <AppButton
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => void handleRemoveCoating(c)}
+                                  title="Remove"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-red-600" />
+                                </AppButton>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </AppCard>
+            </>
+          )}
+        </div>
       </LoadingOverlay>
+
+      <AppFormModal
+        open={addOpen}
+        onClose={() => {
+          if (!busy && !inlineCreateKind) setAddOpen(false);
+        }}
+        title="Add Colour"
+        description="Create a colour under supplier → collection → coating → material."
+        footer={
+          <div className={uiCx(uiLayout.actionsRow, 'w-full justify-end')}>
+            <AppButton
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => setAddOpen(false)}
+            >
+              Cancel
+            </AppButton>
+            <AppButton
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleAddColour()}
+            >
+              Create Colour
+            </AppButton>
+          </div>
+        }
+      >
+        <div className={uiCx(uiSpacing.cardPadding, uiSpacing.sectionStack)}>
+          <AppInput
+            label="Supplier"
+            value={addSupplier}
+            onChange={(e) => setAddSupplier(e.target.value)}
+            placeholder={DEFAULT_SUPPLIER}
+          />
+          <AppInput
+            label="Collection"
+            value={addCollection}
+            onChange={(e) => setAddCollection(e.target.value)}
+            placeholder="e.g. Signature Colours"
+            helperText={
+              collectionOptions.length
+                ? `Existing: ${collectionOptions.slice(0, 5).join(', ')}${
+                    collectionOptions.length > 5 ? '…' : ''
+                  }`
+                : undefined
+            }
+          />
+          <AppSelect
+            label="Coating *"
+            value={addCoatingId}
+            searchable
+            createNewPlacement="footer"
+            createNewLabel="Create new coating"
+            onCreateNew={(q) => openInlineCreate('coating', q)}
+            onChange={(e) => setAddCoatingId(e.target.value)}
+            options={[
+              { value: '', label: 'Select coating...' },
+              ...activeCoatings.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
+          <AppSelect
+            label="Material *"
+            value={addMaterialId}
+            searchable
+            createNewPlacement="footer"
+            createNewLabel="Create new material"
+            onCreateNew={(q) => openInlineCreate('material', q)}
+            onChange={(e) => setAddMaterialId(e.target.value)}
+            options={[
+              { value: '', label: 'Select material...' },
+              ...activeMaterials.map((m) => ({ value: m.id, label: m.name })),
+            ]}
+          />
+          <AppInput
+            label="Colour name *"
+            value={addName}
+            onChange={(e) => setAddName(e.target.value)}
+            placeholder="e.g. Dark Bronze"
+          />
+          <AppInput
+            label="SRI (optional)"
+            value={addSri}
+            onChange={(e) => setAddSri(e.target.value)}
+            placeholder="e.g. 27"
+          />
+          <div>
+            <div className={uiCx(uiTypography.controlLabel, 'mb-1')}>Swatch (optional)</div>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => setAddSwatch(e.target.files?.[0] || null)}
+            />
+            {addSwatch && (
+              <p className={uiCx(uiTypography.helper, 'mt-1')}>{addSwatch.name}</p>
+            )}
+          </div>
+        </div>
+      </AppFormModal>
+
+      <AppFormModal
+        open={createListOpen}
+        onClose={() => {
+          if (!busy) setCreateListOpen(false);
+        }}
+        title={createListLabel}
+        footer={
+          <div className={uiCx(uiLayout.actionsRow, 'w-full justify-end')}>
+            <AppButton
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => setCreateListOpen(false)}
+            >
+              Cancel
+            </AppButton>
+            <AppButton
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleQuickCreate()}
+            >
+              Create
+            </AppButton>
+          </div>
+        }
+      >
+        <div className={uiCx(uiSpacing.cardPadding, uiSpacing.sectionStack)}>
+          <AppInput
+            label={tab === 'materials' ? 'Material name *' : 'Coating name *'}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder={
+              tab === 'materials' ? 'e.g. Prepainted Steel' : 'e.g. PVDF'
+            }
+          />
+          {tab === 'coatings' ? (
+            <>
+              <AppInput
+                label="Supplier"
+                value={newExtra1}
+                onChange={(e) => setNewExtra1(e.target.value)}
+                placeholder="Optional"
+              />
+              <AppInput
+                label="Finish type"
+                value={newExtra2}
+                onChange={(e) => setNewExtra2(e.target.value)}
+                placeholder="Optional"
+              />
+            </>
+          ) : (
+            <AppInput
+              label="Description"
+              value={newExtra1}
+              onChange={(e) => setNewExtra1(e.target.value)}
+              placeholder="Optional"
+            />
+          )}
+        </div>
+      </AppFormModal>
+
+      <AppFormModal
+        open={Boolean(editMaterial || editCoating)}
+        onClose={() => {
+          if (!busy) {
+            setEditMaterial(null);
+            setEditCoating(null);
+          }
+        }}
+        title={editMaterial ? 'Edit Material' : 'Edit Coating'}
+        footer={
+          <div className={uiCx(uiLayout.actionsRow, 'w-full justify-end')}>
+            <AppButton
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setEditMaterial(null);
+                setEditCoating(null);
+              }}
+            >
+              Cancel
+            </AppButton>
+            <AppButton
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleSaveEdit()}
+            >
+              Save
+            </AppButton>
+          </div>
+        }
+      >
+        <div className={uiCx(uiSpacing.cardPadding, uiSpacing.sectionStack)}>
+          <AppInput
+            label="Name *"
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+          />
+          {editMaterial ? (
+            <AppInput
+              label="Description"
+              value={editExtra1}
+              onChange={(e) => setEditExtra1(e.target.value)}
+            />
+          ) : (
+            <>
+              <AppInput
+                label="Supplier"
+                value={editExtra1}
+                onChange={(e) => setEditExtra1(e.target.value)}
+              />
+              <AppInput
+                label="Finish type"
+                value={editExtra2}
+                onChange={(e) => setEditExtra2(e.target.value)}
+              />
+            </>
+          )}
+          <AppSelect
+            label="Status"
+            value={editActive ? 'active' : 'inactive'}
+            onChange={(e) => setEditActive(e.target.value === 'active')}
+            options={[
+              { value: 'active', label: 'Active' },
+              { value: 'inactive', label: 'Inactive' },
+            ]}
+          />
+        </div>
+      </AppFormModal>
+
+      <AppFormModal
+        open={Boolean(inlineCreateKind)}
+        onClose={() => {
+          if (!busy) setInlineCreateKind(null);
+        }}
+        title={inlineCreateKind === 'coating' ? 'Create Coating' : 'Create Material'}
+        description="Created items can be edited later on the Materials / Coatings tabs."
+        overlayClassName="z-[200]"
+        footer={
+          <div className={uiCx(uiLayout.actionsRow, 'w-full justify-end')}>
+            <AppButton
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => setInlineCreateKind(null)}
+            >
+              Cancel
+            </AppButton>
+            <AppButton
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleInlineCreate()}
+            >
+              Create
+            </AppButton>
+          </div>
+        }
+      >
+        <div className={uiCx(uiSpacing.cardPadding, uiSpacing.sectionStack)}>
+          <AppInput
+            label="Name *"
+            value={inlineName}
+            onChange={(e) => setInlineName(e.target.value)}
+          />
+        </div>
+      </AppFormModal>
     </div>
   );
 }
