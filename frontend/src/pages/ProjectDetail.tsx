@@ -3131,12 +3131,6 @@ export default function ProjectDetail(){
           />
         );
 
-        // Execution projects only (opportunities have no workflow). Shown on every tab, under the tab cards.
-        const workflowCard =
-          id && proj && !proj.is_bidding && !signOnlySafetySession ? (
-            <ProjectWorkflowCard projectId={String(id)} useDesignSystem={useDesignSystem} />
-          ) : null;
-
         if (useDesignSystem) {
           return (
             <div className={uiCx('flex flex-col', isHeroCollapsed ? 'gap-0' : 'gap-2')}>
@@ -3149,7 +3143,6 @@ export default function ProjectDetail(){
               {!signOnlySafetySession ? (
                 <div className={!isHeroCollapsed ? '-mt-0.5' : undefined}>{tabCards}</div>
               ) : null}
-              {workflowCard ? <div className={isHeroCollapsed ? 'mt-2' : undefined}>{workflowCard}</div> : null}
             </div>
           );
         }
@@ -3170,7 +3163,6 @@ export default function ProjectDetail(){
                 {tabCards}
               </div>
             ) : null}
-            {workflowCard ? <div className="mb-4">{workflowCard}</div> : null}
           </>
         );
       })()}
@@ -8726,8 +8718,16 @@ function ProjectOverviewBody({
     </div>
   ) : null;
 
+  const workflowCard =
+    !proj?.is_bidding && !isOpportunityStyleTabs ? (
+      <div className="mb-4">
+        <ProjectWorkflowCard projectId={projectId} useDesignSystem={useDesignSystem} />
+      </div>
+    ) : null;
+
   return (
     <>
+      {workflowCard}
       {briefAndPhasesCard}
       {useDesignSystem ? (
         <div className={uiCx(overviewRow, 'mb-4 auto-rows-auto')}>
