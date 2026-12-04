@@ -44,9 +44,9 @@ from app.services.form_engine import (
 
 
 class FieldworkPr5DefaultsTests(unittest.TestCase):
-    def test_work_report_requires_final_comments_by_default(self):
+    def test_work_report_does_not_force_final_comments(self):
         s = fw._default_settings_for_kind(WORK_REPORT_CATEGORY)
-        self.assertTrue(s["require_final_comments"])
+        self.assertFalse(s["require_final_comments"])
         self.assertEqual(s["default_pictures_folder"], "Invoice Photos")
 
     def test_site_assessment_does_not_force_final_comments(self):

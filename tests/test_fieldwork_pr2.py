@@ -64,7 +64,7 @@ class FieldworkSettingsTests(unittest.TestCase):
     def test_work_report_default_folder(self):
         s = fw._default_settings_for_kind(WORK_REPORT_CATEGORY)
         self.assertEqual(s["default_pictures_folder"], "Invoice Photos")
-        self.assertTrue(s["require_final_comments"])
+        self.assertFalse(s["require_final_comments"])
 
     def test_settings_from_template_reads_fieldwork_settings(self):
         tpl = MagicMock()

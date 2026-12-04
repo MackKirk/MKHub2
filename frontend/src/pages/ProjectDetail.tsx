@@ -11,7 +11,7 @@ import {
 } from 'react';
 import type { ReactNode } from 'react';
 import { useQuery, useQueryClient, useQueries } from '@tanstack/react-query';
-import { api, withFileAccessToken } from '@/lib/api';
+import { ApiError, api, formatApiErrorDetail, withFileAccessToken } from '@/lib/api';
 import { sortByLabel } from '@/lib/sortOptions';
 import { formatSiteHeroAddressLines } from '@/lib/addressUtils';
 import toast from 'react-hot-toast';
@@ -43,8 +43,12 @@ import ProjectFieldworkTab from '@/components/ProjectFieldworkTab';
 import ProjectWarrantiesTab from '@/components/ProjectWarrantiesTab';
 
 import ChangeProjectOwnerModal from '@/components/ChangeProjectOwnerModal';
-import ProjectFieldBriefCard from '@/components/ProjectFieldBriefCard';
+import ProjectFieldBriefCard, {
+  ProjectMaterialListCard,
+  projectHasFieldBriefContent,
+} from '@/components/ProjectFieldBriefCard';
 import ProjectWorkPhasesCard from '@/components/ProjectWorkPhasesCard';
+import ProjectWorkflowCard from '@/components/ProjectWorkflowCard';
 import ProjectTeamCard from '@/components/ProjectTeamCard';
 import SiteFormModal, { type ClientSiteRecord } from '@/components/SiteFormModal';
 import NewContactModal from '@/components/NewContactModal';
@@ -1376,6 +1380,39 @@ export default function ProjectDetail(){
     location.pathname
   );
 
+  const handlePurgeProject = async () => {
+    const entityLabel = proj?.is_bidding ? 'opportunity' : 'project';
+    const entityTitle = entityLabel[0].toUpperCase() + entityLabel.slice(1);
+    const name = proj?.name || `this ${entityLabel}`;
+    const result = await confirm({
+      title: `Purge ${entityTitle}`,
+      message: `Permanently erase "${name}"? Files, dispatch, attendance, reports, and other related records are deleted from storage and the database. This cannot be undone.`,
+      confirmText: 'Purge',
+      cancelText: 'Cancel',
+    });
+    if (result !== 'confirm') return;
+    try {
+      await api('POST', `/projects/${encodeURIComponent(String(id || ''))}/purge`);
+      toast.success(`${entityTitle} purged`);
+      queryClient.removeQueries({ queryKey: ['opportunities'] });
+      queryClient.removeQueries({ queryKey: ['projects'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['clientOpportunities'] }),
+        queryClient.invalidateQueries({ queryKey: ['clientProjects'] }),
+        queryClient.invalidateQueries({ queryKey: ['clientProjectParticipations'] }),
+      ]);
+      if (proj?.client_id) {
+        nav(`/customers/${encodeURIComponent(String(proj.client_id))}`);
+      } else {
+        const sp = salesListPaths(proj);
+        if (proj?.is_bidding) nav(sp.opportunities);
+        else nav(sp.projects);
+      }
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e instanceof ApiError ? e.detail : e) || `Failed to purge ${entityLabel}`);
+    }
+  };
+
   const fromWarrantyReview = new URLSearchParams(location.search).get('from') === 'warranty-review';
   const [showRmOpportunityModal, setShowRmOpportunityModal] = useState(false);
   const canOpenViaWarrantyReview =
@@ -1438,7 +1475,15 @@ export default function ProjectDetail(){
     const tabParam = sp.get('tab') as 'overview'|'progress'|'general'|'reports'|'dispatch'|'timesheet'|'files'|'photos'|'documents'|'proposal'|'pricing'|'estimate'|'warranties'|'orders'|'safety'|'fieldwork'|null;
     const signOnly =
       sp.get('sign_only') === '1' && Boolean(sp.get('safety_inspection')?.trim());
-    const validTabs = ['overview','progress','general','reports','dispatch','timesheet','files','photos','documents','proposal','pricing','estimate','warranties','orders','safety','fieldwork'];
+    const validTabs = ['overview','general','reports','dispatch','timesheet','files','photos','documents','proposal','pricing','estimate','warranties','orders','safety','fieldwork'];
+    // Job progress moved into the Overview, so old links land there.
+    if (tabParam === 'progress') {
+      setTab(null);
+      const next = new URLSearchParams(location.search);
+      next.delete('tab');
+      nav({ pathname: location.pathname, search: next.toString() ? `?${next.toString()}` : '' }, { replace: true });
+      return;
+    }
     if (tabParam && validTabs.includes(tabParam)) {
       if (tabParam === 'safety' && signOnly) {
         setTab('safety');
@@ -1458,7 +1503,7 @@ export default function ProjectDetail(){
     } else {
       setTab(null);
     }
-  }, [location.search, hasTabPermission, me, id, queryClient]);
+  }, [location.search, location.pathname, hasTabPermission, me, id, queryClient, nav]);
 
   useEffect(() => {
     if (isLoading || !proj) return;
@@ -1594,7 +1639,6 @@ export default function ProjectDetail(){
   const baseAvailableTabs = isOpportunityStyleTabs
     ? ([
         'overview',
-        'progress',
         'reports',
         'dispatch',
         'timesheet',
@@ -1607,7 +1651,6 @@ export default function ProjectDetail(){
       ] as const)
     : ([
         'overview',
-        'progress',
         'reports',
         'dispatch',
         'timesheet',
@@ -1632,8 +1675,8 @@ export default function ProjectDetail(){
       return ['overview'] as unknown as typeof baseAvailableTabs;
     }
     return baseAvailableTabs.filter(tab => {
-      // Overview + Progress: always available when the project is visible
-      if (tab === 'overview' || tab === 'progress') return true;
+      // Overview is always available when the project is visible
+      if (tab === 'overview') return true;
       return hasTabPermission(tab);
     });
   }, [baseAvailableTabs, hasTabPermission, me, signOnlySafetySession]);
@@ -1875,7 +1918,6 @@ export default function ProjectDetail(){
       'orders': 'Orders',
       'safety': 'Safety',
       'fieldwork': 'Fieldwork',
-      'progress': 'Progress',
     };
     const tabTitle = tabTitles[activeTab] || activeTab;
     return `${baseTitle} • ${tabTitle}`;
@@ -1907,7 +1949,6 @@ export default function ProjectDetail(){
       'orders': 'Purchase orders and supplies',
       'safety': 'Site safety inspections',
       'fieldwork': 'Site assessments and work reports',
-      'progress': 'Job progress map — broad phases that drive project %',
     };
     return tabDescriptions[activeTab] || '';
   };
@@ -3090,6 +3131,12 @@ export default function ProjectDetail(){
           />
         );
 
+        // Execution projects only (opportunities have no workflow). Shown on every tab, under the tab cards.
+        const workflowCard =
+          id && proj && !proj.is_bidding && !signOnlySafetySession ? (
+            <ProjectWorkflowCard projectId={String(id)} useDesignSystem={useDesignSystem} />
+          ) : null;
+
         if (useDesignSystem) {
           return (
             <div className={uiCx('flex flex-col', isHeroCollapsed ? 'gap-0' : 'gap-2')}>
@@ -3102,6 +3149,7 @@ export default function ProjectDetail(){
               {!signOnlySafetySession ? (
                 <div className={!isHeroCollapsed ? '-mt-0.5' : undefined}>{tabCards}</div>
               ) : null}
+              {workflowCard ? <div className={isHeroCollapsed ? 'mt-2' : undefined}>{workflowCard}</div> : null}
             </div>
           );
         }
@@ -3122,6 +3170,7 @@ export default function ProjectDetail(){
                 {tabCards}
               </div>
             ) : null}
+            {workflowCard ? <div className="mb-4">{workflowCard}</div> : null}
           </>
         );
       })()}
@@ -3257,7 +3306,7 @@ export default function ProjectDetail(){
                       : isLeakInvestigation
                         ? 'Delete Project'
                         : 'Delete Project',
-                    message: `Are you sure you want to delete "${proj?.name || (proj?.is_bidding ? 'this opportunity' : 'this project')}"? This action cannot be undone.${proj?.is_bidding ? '' : ' All related data (updates, notes, timesheets) will also be deleted.'}`,
+                    message: `Remove "${proj?.name || (proj?.is_bidding ? 'this opportunity' : 'this project')}" from lists? Files, dispatch, and history are kept.${isAdmin ? ' Purge erases them permanently.' : ''}`,
                     confirmText: 'Delete',
                     cancelText: 'Cancel',
                   });
@@ -3301,6 +3350,11 @@ export default function ProjectDetail(){
                   ? 'Delete Opportunity'
                   : 'Delete Project'}
               </AppButton>
+              {isAdmin ? (
+                <AppButton variant="danger" size="sm" onClick={() => void handlePurgeProject()}>
+                  {proj?.is_bidding ? 'Purge Opportunity' : 'Purge Project'}
+                </AppButton>
+              ) : null}
               <AppButton
                 type="button"
                 variant="secondary"
@@ -3376,7 +3430,7 @@ export default function ProjectDetail(){
             <button onClick={async()=>{
               const result = await confirm({ 
                     title: proj?.is_bidding ? 'Delete Opportunity' : 'Delete Project',
-                message: `Are you sure you want to delete "${proj?.name||(proj?.is_bidding ? 'this opportunity' : 'this project')}"? This action cannot be undone.${proj?.is_bidding ? '' : ' All related data (updates, notes, timesheets) will also be deleted.'}`,
+                message: `Remove "${proj?.name||(proj?.is_bidding ? 'this opportunity' : 'this project')}" from lists? Files, dispatch, and history are kept.${isAdmin ? ' Purge erases them permanently.' : ''}`,
                 confirmText: 'Delete',
                 cancelText: 'Cancel'
               });
@@ -3408,6 +3462,15 @@ export default function ProjectDetail(){
                 );
               }
             }} className="px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-white text-sm font-semibold">{proj?.is_bidding ? 'Delete Opportunity' : 'Delete Project'}</button>
+            {isAdmin ? (
+              <button
+                type="button"
+                onClick={() => void handlePurgeProject()}
+                className="px-4 py-2 rounded bg-red-800 hover:bg-red-900 text-white text-sm font-semibold"
+              >
+                {proj?.is_bidding ? 'Purge Opportunity' : 'Purge Project'}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={async () => {
@@ -3703,24 +3766,6 @@ export default function ProjectDetail(){
                   initialSafetyFollowUpId={safetyFollowUpFromUrl}
                   flushSaveRef={safetyTabSaveRef}
                   signOnlySession={signOnlySafetySession}
-                />
-              )}
-
-              {tab === 'progress' && (
-                <ProjectWorkPhasesCard
-                  projectId={String(id)}
-                  businessLine={proj?.business_line}
-                  canEdit={hasEditPermission}
-                  useDesignSystem={useDesignSystem}
-                  initialPhases={Array.isArray(proj?.work_phases) ? proj.work_phases : null}
-                  onProgressSynced={(progress) => {
-                    if (progress == null) return;
-                    queryClient.setQueryData<Project | undefined>(projectQueryKey, (old) =>
-                      old ? { ...old, progress } : old,
-                    );
-                    queryClient.invalidateQueries({ queryKey: projectQueryKey });
-                    invalidateRecentActivity();
-                  }}
                 />
               )}
 
@@ -8568,13 +8613,9 @@ function ProjectOverviewBody({
       projectId={projectId}
       businessLine={proj?.business_line}
       canEdit={hasEditPermission}
+      foremanCanToggle={!isOpportunityStyleTabs}
       useDesignSystem={useDesignSystem}
       initialPhases={Array.isArray(proj?.work_phases) ? proj.work_phases : null}
-      onProgressSynced={(progress) => {
-        if (progress == null) return;
-        // Keep hero progress bar in sync when phases drive %.
-        onFieldBriefSaved?.({ progress });
-      }}
     />
   );
 
@@ -8641,19 +8682,73 @@ function ProjectOverviewBody({
       </div>
     ) : null;
 
+  // Field Brief + Job progress share one card (they are read together on site).
+  const fieldBriefVisible =
+    projectHasFieldBriefContent(fieldBriefProj, { includeMaterials: false }) || hasEditPermission;
+  const briefAndPhasesCard = useDesignSystem ? (
+    <div className="mb-4">
+      <AppCard>
+        <div className={fieldBriefVisible ? 'grid gap-5 lg:grid-cols-2 lg:gap-0' : undefined}>
+          {fieldBriefVisible ? (
+            <div className="flex h-full min-h-0 min-w-0 flex-col lg:pr-5">
+              <ProjectFieldBriefCard
+                projectId={projectId}
+                proj={fieldBriefProj}
+                hasEditPermission={hasEditPermission}
+                designSystem
+                embedded
+                hideMaterials
+                scrollBody
+                onSaved={onFieldBriefSaved}
+              />
+            </div>
+          ) : null}
+          <div
+            className={
+              fieldBriefVisible
+                ? 'flex h-full min-h-0 min-w-0 flex-col border-t border-gray-100 pt-5 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0'
+                : undefined
+            }
+          >
+            <ProjectWorkPhasesCard
+              projectId={projectId}
+              businessLine={proj?.business_line}
+              canEdit={hasEditPermission}
+              foremanCanToggle={!isOpportunityStyleTabs}
+              useDesignSystem
+              embedded
+              visibleRows={8}
+              initialPhases={Array.isArray(proj?.work_phases) ? proj.work_phases : null}
+            />
+          </div>
+        </div>
+      </AppCard>
+    </div>
+  ) : null;
+
   return (
     <>
-      <div className={uiCx(overviewRow, 'mb-4 auto-rows-auto')}>
-        <ProjectFieldBriefCard
-          projectId={projectId}
-          proj={fieldBriefProj}
-          hasEditPermission={hasEditPermission}
-          designSystem={useDesignSystem}
-          onSaved={onFieldBriefSaved}
-        />
-        {teamCard}
-      </div>
-      <div className="mb-4">{workPhasesCard}</div>
+      {briefAndPhasesCard}
+      {useDesignSystem ? (
+        <div className={uiCx(overviewRow, 'mb-4 auto-rows-auto')}>
+          <ProjectMaterialListCard proj={fieldBriefProj} hasEditPermission={hasEditPermission} />
+          {teamCard}
+        </div>
+      ) : (
+        <>
+          <div className={uiCx(overviewRow, 'mb-4 auto-rows-auto')}>
+            <ProjectFieldBriefCard
+              projectId={projectId}
+              proj={fieldBriefProj}
+              hasEditPermission={hasEditPermission}
+              designSystem={false}
+              onSaved={onFieldBriefSaved}
+            />
+            {teamCard}
+          </div>
+          <div className="mb-4">{workPhasesCard}</div>
+        </>
+      )}
       {notesWorkloadSection}
       {billingActivityRow}
     </>
@@ -8934,7 +9029,6 @@ function ProjectTabCards({ availableTabs, tabCounts, onTabClick, proj, currentTa
 }){
   const tabConfig: Record<string, { label: string, icon: string }> = {
     overview: { label: 'Overview', icon: '📊' },
-    progress: { label: 'Progress', icon: '✅' },
     reports: { label: 'Notes/History', icon: '📝' },
     dispatch: { label: 'Dispatch', icon: '👷' },
     timesheet: { label: 'Timesheet', icon: '⏰' },

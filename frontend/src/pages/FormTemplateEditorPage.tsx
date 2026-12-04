@@ -20,18 +20,22 @@ import { fileStartsWithPdfMagic, isPdfFileCandidate } from '@/lib/pdfGuards';
 import { uploadFormTemplateReferencePdf } from '@/lib/formTemplateReferencePdfUpload';
 import { useConfirm } from '@/components/ConfirmProvider';
 import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
-import { FileStack } from 'lucide-react';
+import { CheckCircle2, ClipboardList, FileStack, HardHat } from 'lucide-react';
 import { SafetyFormPdfPreviewShell } from '@/components/safety/SafetyModalChrome';
 import SafetyFieldTypeIcon from '@/components/SafetyFieldTypeIcon';
 import {
   AppButton,
   AppCard,
   AppCheckbox,
+  AppChoiceCards,
   AppFormModal,
   AppInput,
   AppPageHeader,
+  AppSectionHeader,
   AppSelect,
   AppTabs,
+  appSectionPresetProps,
+  type AppChoiceOption,
   uiBorders,
   uiCx,
   uiRadius,
@@ -70,25 +74,42 @@ type TemplateDetail = {
   definition: SafetyFormDefinition;
 };
 
-const FIELDWORK_PICTURES_FOLDER_OPTIONS = [
-  { value: 'Proposal Photos', label: 'Proposal Photos' },
-  { value: 'Unused Extra Proposal Photos', label: 'Unused Extra Proposal Photos' },
-  { value: 'Invoice Photos', label: 'Invoice Photos' },
-  { value: 'Unused Extra Invoicing Photos', label: 'Unused Extra Invoicing Photos' },
-  { value: 'Photos for Additional Recommendations', label: 'Photos for Additional Recommendations' },
+const FIELDWORK_TYPE_DEFAULT_NAMES: Record<string, string> = {
+  site_assessment: 'New site assessment template',
+  work_report: 'New work report template',
+  completion_report: 'New completion report template',
+};
+
+const FIELDWORK_TYPE_OPTIONS: AppChoiceOption[] = [
+  {
+    value: 'site_assessment',
+    title: 'Site Assessment',
+    description: 'Walk-through of an opportunity before quoting. Photos go to the proposal.',
+    icon: ClipboardList,
+  },
+  {
+    value: 'work_report',
+    title: 'Work Report',
+    description: 'Day-to-day report for ordinary work on a project. Does not change the project status.',
+    icon: HardHat,
+  },
+  {
+    value: 'completion_report',
+    title: 'Completion Report',
+    description: 'Final close-out filled by the foreman with Complete work. Drives Completion Review and billing.',
+    icon: CheckCircle2,
+  },
+];
+
+const FIELDWORK_BUSINESS_LINE_OPTIONS = [
+  { value: 'construction', label: 'Production (Construction)' },
+  { value: 'repairs_maintenance', label: 'Repairs & Maintenance' },
 ];
 
 function defaultFieldworkSettings(
-  category: string,
   businessLine: 'construction' | 'repairs_maintenance' = 'repairs_maintenance'
 ): NonNullable<SafetyFormDefinition['fieldwork_settings']> {
-  const cat = (category || '').toLowerCase();
-  return {
-    require_final_comments: true,
-    require_min_photos: 0,
-    default_pictures_folder: cat === 'work_report' ? 'Invoice Photos' : 'Proposal Photos',
-    business_lines: [businessLine],
-  };
+  return { business_lines: [businessLine] };
 }
 
 
@@ -122,9 +143,6 @@ function serializePersistedFormState(
       (x) => x === 'construction' || x === 'repairs_maintenance'
     );
     definition.fieldwork_settings = {
-      require_final_comments: Boolean(fieldworkSettings.require_final_comments),
-      require_min_photos: Math.max(0, Number(fieldworkSettings.require_min_photos) || 0),
-      default_pictures_folder: fieldworkSettings.default_pictures_folder || undefined,
       business_lines: lines.length ? [...new Set(lines)] : ['repairs_maintenance'],
     };
   }
@@ -145,15 +163,10 @@ function snapshotFormFromTmpl(t: TemplateDetail, includeFieldworkSettings = fals
   const descRaw = t.description;
   const desc = descRaw != null && String(descRaw).trim() !== '' ? String(descRaw).trim() : null;
   const st = (t.status || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active';
-  const defaults = defaultFieldworkSettings(t.category || 'site_assessment');
+  const defaults = defaultFieldworkSettings();
   const fw = d.fieldwork_settings || {};
   const fieldworkSettings = includeFieldworkSettings
     ? {
-        require_final_comments:
-          fw.require_final_comments !== undefined ? Boolean(fw.require_final_comments) : defaults.require_final_comments,
-        require_min_photos:
-          typeof fw.require_min_photos === 'number' ? Math.max(0, fw.require_min_photos) : defaults.require_min_photos,
-        default_pictures_folder: fw.default_pictures_folder || defaults.default_pictures_folder,
         business_lines:
           Array.isArray(fw.business_lines) && fw.business_lines.length
             ? fw.business_lines
@@ -366,16 +379,19 @@ export default function FormTemplateEditorPage() {
     : isRmFieldworkEditor
       ? '/rm-fieldwork/form-custom-lists'
       : '/documents/form-custom-lists';
-  const defaultNewName = isEmployeeReviewEditor
-    ? 'New employee review template'
-    : isFieldworkEditor
-      ? 'New site assessment template'
-      : 'New form template';
+  const requestedFieldworkCategory = new URLSearchParams(location.search).get('category')?.trim().toLowerCase();
   const defaultNewCategory = isEmployeeReviewEditor
     ? 'employee_review'
     : isFieldworkEditor
-      ? 'site_assessment'
+      ? requestedFieldworkCategory && requestedFieldworkCategory in FIELDWORK_TYPE_DEFAULT_NAMES
+        ? requestedFieldworkCategory
+        : 'site_assessment'
       : 'inspection';
+  const defaultNewName = isEmployeeReviewEditor
+    ? 'New employee review template'
+    : isFieldworkEditor
+      ? FIELDWORK_TYPE_DEFAULT_NAMES[defaultNewCategory] || 'New site assessment template'
+      : 'New form template';
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [localName, setLocalName] = useState('');
@@ -386,7 +402,7 @@ export default function FormTemplateEditorPage() {
   const [status, setStatus] = useState('active');
   const [definition, setDefinition] = useState<SafetyFormDefinition>(DEFAULT_DEFINITION);
   const [fieldworkSettings, setFieldworkSettings] = useState(() =>
-    defaultFieldworkSettings('site_assessment', fieldworkDefaultLine)
+    defaultFieldworkSettings(fieldworkDefaultLine)
   );
   const [versionLabel, setVersionLabel] = useState('');
   /** Snapshot of pristine local draft for `/new` — leave without edits skips confirm. */
@@ -436,7 +452,7 @@ export default function FormTemplateEditorPage() {
     const name = defaultNewName;
     const cat = defaultNewCategory;
     const def = { ...DEFAULT_DEFINITION, sections: [] };
-    const fw = defaultFieldworkSettings(cat, fieldworkDefaultLine);
+    const fw = defaultFieldworkSettings(fieldworkDefaultLine);
     setLocalName(name);
     setDescription('');
     setCategory(cat);
@@ -490,14 +506,9 @@ export default function FormTemplateEditorPage() {
     setDefinition(normalized);
     const wr = tmpl.definition?.signature_policy?.worker;
     setSigRequired(Boolean(wr?.required));
-    const defaults = defaultFieldworkSettings(tmpl.category || 'site_assessment', fieldworkDefaultLine);
+    const defaults = defaultFieldworkSettings(fieldworkDefaultLine);
     const fw = normalized.fieldwork_settings || {};
     setFieldworkSettings({
-      require_final_comments:
-        fw.require_final_comments !== undefined ? Boolean(fw.require_final_comments) : defaults.require_final_comments,
-      require_min_photos:
-        typeof fw.require_min_photos === 'number' ? Math.max(0, fw.require_min_photos) : defaults.require_min_photos,
-      default_pictures_folder: fw.default_pictures_folder || defaults.default_pictures_folder,
       business_lines:
         Array.isArray(fw.business_lines) && fw.business_lines.length
           ? fw.business_lines
@@ -520,7 +531,9 @@ export default function FormTemplateEditorPage() {
     : isFieldworkEditor
       ? category.trim() === 'work_report'
         ? 'work_report'
-        : 'site_assessment'
+        : category.trim() === 'completion_report'
+          ? 'completion_report'
+          : 'site_assessment'
       : category.trim() || 'inspection';
 
   const buildDefinitionForSave = useCallback((): SafetyFormDefinition => {
@@ -537,11 +550,6 @@ export default function FormTemplateEditorPage() {
       ...(isFieldworkEditor
         ? {
             fieldwork_settings: {
-              require_final_comments: Boolean(fieldworkSettings.require_final_comments),
-              require_min_photos: Math.max(0, Number(fieldworkSettings.require_min_photos) || 0),
-              default_pictures_folder:
-                fieldworkSettings.default_pictures_folder ||
-                defaultFieldworkSettings(categoryForSave, fieldworkDefaultLine).default_pictures_folder,
               business_lines:
                 Array.isArray(fieldworkSettings.business_lines) && fieldworkSettings.business_lines.length
                   ? fieldworkSettings.business_lines
@@ -636,6 +644,26 @@ export default function FormTemplateEditorPage() {
     },
     onError: () => toast.error('Could not save'),
   });
+
+  const changeFieldworkType = (next: string) => {
+    if (next === categoryForSave) return;
+    setCategory(next);
+    // A brand-new template still carrying a suggested name follows the chosen type.
+    if (isNew && Object.values(FIELDWORK_TYPE_DEFAULT_NAMES).includes(localName.trim())) {
+      setLocalName(FIELDWORK_TYPE_DEFAULT_NAMES[next] || localName);
+    }
+    if (!isNew) saveMetaMut.mutate({ category: next });
+  };
+
+  const toggleFieldworkBusinessLine = (line: string, checked: boolean) => {
+    setFieldworkSettings((prev) => {
+      const cur = new Set(prev.business_lines || []);
+      if (checked) cur.add(line);
+      else cur.delete(line);
+      if (cur.size === 0) cur.add(fieldworkDefaultLine);
+      return { ...prev, business_lines: [...cur] };
+    });
+  };
 
   useEffect(() => {
     if (!editingTemplateName) return;
@@ -797,7 +825,7 @@ export default function FormTemplateEditorPage() {
     setEditingVersionLabel(false);
     if (isNew) {
       const def = { ...DEFAULT_DEFINITION, sections: [] };
-      const fw = defaultFieldworkSettings(defaultNewCategory, fieldworkDefaultLine);
+      const fw = defaultFieldworkSettings(fieldworkDefaultLine);
       setLocalName(defaultNewName);
       setVersionLabel('');
       setDescription('');
@@ -820,14 +848,9 @@ export default function FormTemplateEditorPage() {
     const wr = tmpl.definition?.signature_policy?.worker;
     setSigRequired(Boolean(wr?.required));
     if (isFieldworkEditor) {
-      const defaults = defaultFieldworkSettings(tmpl.category || 'site_assessment', fieldworkDefaultLine);
+      const defaults = defaultFieldworkSettings(fieldworkDefaultLine);
       const fw = normalized.fieldwork_settings || {};
       setFieldworkSettings({
-        require_final_comments:
-          fw.require_final_comments !== undefined ? Boolean(fw.require_final_comments) : defaults.require_final_comments,
-        require_min_photos:
-          typeof fw.require_min_photos === 'number' ? Math.max(0, fw.require_min_photos) : defaults.require_min_photos,
-        default_pictures_folder: fw.default_pictures_folder || defaults.default_pictures_folder,
         business_lines:
           Array.isArray(fw.business_lines) && fw.business_lines.length
             ? fw.business_lines
@@ -846,9 +869,11 @@ export default function FormTemplateEditorPage() {
   useUnsavedChangesGuard(hasUnsavedChanges, flushSaveAll, handleGuardDiscard);
 
   /** Go to the templates list (not history.back) — unsaved guard pushState entries would require multiple -1 clicks. */
+  const backPath =
+    isFieldworkEditor && categoryForSave === 'completion_report' ? `${listPath}?tab=completion` : listPath;
   const navigateBackToTemplateList = useCallback(async () => {
     if (!hasUnsavedChanges) {
-      navigate(listPath);
+      navigate(backPath);
       return;
     }
     const result = await confirm({
@@ -869,8 +894,8 @@ export default function FormTemplateEditorPage() {
     } else if (result === 'discard') {
       handleGuardDiscard();
     }
-    navigate(listPath);
-  }, [hasUnsavedChanges, navigate, listPath, confirm, flushSaveAll, handleGuardDiscard]);
+    navigate(backPath);
+  }, [hasUnsavedChanges, navigate, backPath, confirm, flushSaveAll, handleGuardDiscard]);
 
   const handleTabChange = useCallback(
     async (next: 'build' | 'preview') => {
@@ -1253,7 +1278,7 @@ export default function FormTemplateEditorPage() {
               isEmployeeReviewEditor
                 ? 'Build sections in the Builder tab. Save Form stores the definition used for employee reviews.'
                 : isFieldworkEditor
-                  ? 'Build the form definition and Fieldwork settings (photos, final comments, suggested Pictures folder).'
+                  ? 'Choose the report type and who can use it, then build the form.'
                   : 'Build sections in the Builder tab. Save Form stores the current definition for inspections.'
             }
           />
@@ -1295,7 +1320,7 @@ export default function FormTemplateEditorPage() {
                           onClick={beginEditTemplateName}
                           className="text-left w-full min-w-0 text-lg font-semibold text-gray-900 truncate rounded-lg px-1 py-1 -mx-1 hover:bg-gray-100/80"
                         >
-                          {localName.trim() || tmpl.name}
+                          {localName.trim() || tmpl?.name || defaultNewName}
                         </button>
                       )}
                     </div>
@@ -1377,53 +1402,24 @@ export default function FormTemplateEditorPage() {
                       </span>
                     </div>
                     <div className="flex shrink-0 items-center gap-2.5">
-                      {!isEmployeeReviewEditor ? (
+                      {!isEmployeeReviewEditor && !isFieldworkEditor ? (
                         <div className="flex items-center gap-2">
                           <span className="text-sm text-gray-700 whitespace-nowrap">Type</span>
-                          {isFieldworkEditor ? (
-                            <AppSelect
-                              value={(category || 'site_assessment').toLowerCase() === 'work_report' ? 'work_report' : 'site_assessment'}
-                              onChange={(e) => {
-                                const next = e.target.value === 'work_report' ? 'work_report' : 'site_assessment';
-                                setCategory(next);
-                                setFieldworkSettings((prev) => ({
-                                  ...prev,
-                                  default_pictures_folder:
-                                    prev.default_pictures_folder &&
-                                    prev.default_pictures_folder !== 'Proposal Photos' &&
-                                    prev.default_pictures_folder !== 'Invoice Photos'
-                                      ? prev.default_pictures_folder
-                                      : next === 'work_report'
-                                        ? 'Invoice Photos'
-                                        : 'Proposal Photos',
-                                }));
-                                if (!isNew) saveMetaMut.mutate({ category: next });
-                              }}
-                              disabled={!isNew && saveMetaMut.isPending}
-                              aria-label="Template type"
-                              className="min-w-[11rem]"
-                              options={[
-                                { value: 'site_assessment', label: 'Site Assessment' },
-                                { value: 'work_report', label: 'Work Report' },
-                              ]}
-                            />
-                          ) : (
-                            <AppSelect
-                              value={(category || 'inspection').toLowerCase() === 'follow_up' ? 'follow_up' : 'inspection'}
-                              onChange={(e) => {
-                                const next = e.target.value === 'follow_up' ? 'follow_up' : 'inspection';
-                                setCategory(next);
-                                if (!isNew) saveMetaMut.mutate({ category: next });
-                              }}
-                              disabled={!isNew && saveMetaMut.isPending}
-                              aria-label="Template type"
-                              className="min-w-[9rem]"
-                              options={[
-                                { value: 'inspection', label: 'Inspection' },
-                                { value: 'follow_up', label: 'Follow-up' },
-                              ]}
-                            />
-                          )}
+                          <AppSelect
+                            value={(category || 'inspection').toLowerCase() === 'follow_up' ? 'follow_up' : 'inspection'}
+                            onChange={(e) => {
+                              const next = e.target.value === 'follow_up' ? 'follow_up' : 'inspection';
+                              setCategory(next);
+                              if (!isNew) saveMetaMut.mutate({ category: next });
+                            }}
+                            disabled={!isNew && saveMetaMut.isPending}
+                            aria-label="Template type"
+                            className="min-w-[9rem]"
+                            options={[
+                              { value: 'inspection', label: 'Inspection' },
+                              { value: 'follow_up', label: 'Follow-up' },
+                            ]}
+                          />
                         </div>
                       ) : null}
                       <label
@@ -1472,96 +1468,79 @@ export default function FormTemplateEditorPage() {
           </AppCard>
 
           {isFieldworkEditor ? (
-            <AppCard bodyClassName={uiSpacing.cardPadding}>
-              <div className="space-y-3">
-                <div>
-                  <h3 className={uiTypography.sectionTitle}>Fieldwork settings</h3>
-                  <p className={uiCx(uiTypography.helper, 'mt-1')}>
-                    Applied when a Site Assessment or Work Report record is created from this template. Required form
-                    fields are marked on each field below.
-                  </p>
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <AppCheckbox
-                    label="Require final comments"
-                    checked={Boolean(fieldworkSettings.require_final_comments)}
-                    onChange={(checked) =>
-                      setFieldworkSettings((prev) => ({
-                        ...prev,
-                        require_final_comments: checked,
-                      }))
-                    }
+            <>
+              <AppCard bodyClassName={uiSpacing.cardPadding}>
+                <div className={uiSpacing.sectionStack}>
+                  <AppSectionHeader
+                    title="Report type"
+                    description="Decides where the template is used and what happens when a report is submitted."
+                    {...appSectionPresetProps('fieldBrief')}
                   />
-                  <div className="flex flex-col gap-1 min-w-0">
-                    <label htmlFor="fw-min-photos" className="text-sm text-gray-700">
-                      Minimum photos
-                    </label>
-                    <AppInput
-                      id="fw-min-photos"
-                      type="number"
-                      min={0}
-                      value={String(fieldworkSettings.require_min_photos ?? 0)}
-                      onChange={(e) => {
-                        const n = Number(e.target.value);
-                        setFieldworkSettings((prev) => ({
-                          ...prev,
-                          require_min_photos: Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0,
-                        }));
-                      }}
-                    />
+                  <AppChoiceCards
+                    columns={3}
+                    value={categoryForSave}
+                    options={FIELDWORK_TYPE_OPTIONS}
+                    disabled={!isNew && saveMetaMut.isPending}
+                    onChange={changeFieldworkType}
+                  />
+                </div>
+              </AppCard>
+
+              <AppCard bodyClassName={uiSpacing.cardPadding}>
+                <div className={uiSpacing.sectionStack}>
+                  <AppSectionHeader
+                    title="Availability"
+                    description="Which business lines can create reports from this template."
+                    {...appSectionPresetProps('company')}
+                  />
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {FIELDWORK_BUSINESS_LINE_OPTIONS.map((opt) => {
+                        const checked = (fieldworkSettings.business_lines || []).includes(opt.value);
+                        return (
+                          <div
+                            key={opt.value}
+                            className={uiCx(
+                              'rounded-lg border-2 px-3 py-2 transition-colors',
+                              checked ? 'border-brand-red bg-red-50' : 'border-gray-200 hover:border-gray-300',
+                            )}
+                          >
+                            <AppCheckbox
+                              label={opt.label}
+                              checked={checked}
+                              onChange={(next) => toggleFieldworkBusinessLine(opt.value, next)}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="flex flex-col gap-1 min-w-0">
-                    <span className="text-sm text-gray-700">Suggested Pictures folder</span>
-                    <AppSelect
-                      id="fw-pictures-folder"
-                      value={fieldworkSettings.default_pictures_folder || ''}
-                      onChange={(e) =>
-                        setFieldworkSettings((prev) => ({
-                          ...prev,
-                          default_pictures_folder: e.target.value,
-                        }))
-                      }
-                      options={FIELDWORK_PICTURES_FOLDER_OPTIONS}
-                      aria-label="Suggested Pictures folder"
-                    />
+                  <div
+                    className={uiCx(
+                      'space-y-1 rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2.5',
+                      uiTypography.helper,
+                    )}
+                  >
+                    <p>
+                      Photos are filed under{' '}
+                      <strong>{categoryForSave === 'site_assessment' ? 'Proposal Photos' : 'Invoice Photos'}</strong>.
+                    </p>
+                    {categoryForSave === 'completion_report' ? (
+                      <p>
+                        The foreman opens it with <strong>Complete work</strong>. Submitting sends the project to
+                        Completion Review; approving moves it to Ready to Bill.
+                      </p>
+                    ) : null}
+                    <p>
+                      Phrase libraries:{' '}
+                      <Link to={customListsPath} className="text-brand-red hover:underline">
+                        Observed Conditions / Work Performed
+                      </Link>
+                    </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-4">
-                  <AppCheckbox
-                    label="Production (Construction)"
-                    checked={(fieldworkSettings.business_lines || []).includes('construction')}
-                    onChange={(checked) =>
-                      setFieldworkSettings((prev) => {
-                        const cur = new Set(prev.business_lines || []);
-                        if (checked) cur.add('construction');
-                        else cur.delete('construction');
-                        if (cur.size === 0) cur.add(fieldworkDefaultLine);
-                        return { ...prev, business_lines: [...cur] };
-                      })
-                    }
-                  />
-                  <AppCheckbox
-                    label="Repairs & Maintenance"
-                    checked={(fieldworkSettings.business_lines || []).includes('repairs_maintenance')}
-                    onChange={(checked) =>
-                      setFieldworkSettings((prev) => {
-                        const cur = new Set(prev.business_lines || []);
-                        if (checked) cur.add('repairs_maintenance');
-                        else cur.delete('repairs_maintenance');
-                        if (cur.size === 0) cur.add(fieldworkDefaultLine);
-                        return { ...prev, business_lines: [...cur] };
-                      })
-                    }
-                  />
-                </div>
-                <p className={uiCx(uiTypography.helper)}>
-                  Phrase libraries:{' '}
-                  <Link to={customListsPath} className="text-brand-red hover:underline">
-                    Observed Conditions / Work Performed
-                  </Link>
-                </p>
-              </div>
-            </AppCard>
+              </AppCard>
+            </>
           ) : null}
 
           <AppTabs
@@ -1935,7 +1914,7 @@ export default function FormTemplateEditorPage() {
                   >
                   <AppCard className="bg-gray-50/90" bodyClassName={uiSpacing.sectionStack}>
                     <p className={uiCx(uiTypography.overline, 'leading-snug px-0.5 break-words')}>
-                      {(localName.trim() || tmpl.name).toUpperCase()} — SECTIONS
+                      {(localName.trim() || tmpl?.name || defaultNewName).toUpperCase()} — SECTIONS
                     </p>
                     <AppButton
                       type="button"

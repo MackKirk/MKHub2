@@ -86,10 +86,10 @@ class JourneyAOpportunitySettingsTests(unittest.TestCase):
 
 
 class JourneyBWorkReportTests(unittest.TestCase):
-    def test_work_report_requires_comments_and_invoice_folder(self):
+    def test_work_report_invoice_folder_without_forced_comments(self):
         s = fw._default_settings_for_kind(WORK_REPORT_CATEGORY)
         self.assertEqual(s["default_pictures_folder"], "Invoice Photos")
-        self.assertTrue(s["require_final_comments"])
+        self.assertFalse(s["require_final_comments"])
 
     def test_entry_types_distinguish_observed_vs_work(self):
         self.assertIn(FIELDWORK_PHOTO_ENTRY_OBSERVATION, fw.ENTRY_TYPES)

@@ -273,7 +273,7 @@ _OPPORTUNITIES_SECTIONS: List[SeedSection] = [
             "2. Set start and end dates.\n"
             "3. Mark related customers as awarded or not awarded.\n"
             "4. Approve or reject pricing line items (and optional services). Unapproved pricing can drop divisions.\n\n"
-            "Conversion cannot be undone: status moves to in progress, bidding ends, and you land on the Project page for the same record. Workload and timesheet become available for execution."
+            "Conversion cannot be undone: status moves to Awaiting Crew, bidding ends, and you land on the Project page for the same record. Workload and timesheet become available for execution."
         ),
         allows_media=True,
         sort_order=60,

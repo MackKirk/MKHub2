@@ -32,6 +32,7 @@ from ..services.fieldwork_phrases import resolve_phrase_snapshots
 from ..services.form_engine import (
     FIELDWORK_PHOTO_ENTRY_OBSERVATION,
     FIELDWORK_PHOTO_ENTRY_WORK_PERFORMED,
+    COMPLETION_REPORT_CATEGORY,
     SITE_ASSESSMENT_CATEGORY,
     WORK_REPORT_CATEGORY,
     fieldwork_template_allows_business_line,
@@ -48,7 +49,7 @@ STATUS_SUBMITTED = "submitted"
 STATUS_CHANGES_REQUESTED = "changes_requested"
 STATUS_SUPERSEDED = "superseded"
 ENTRY_TYPES = frozenset({FIELDWORK_PHOTO_ENTRY_OBSERVATION, FIELDWORK_PHOTO_ENTRY_WORK_PERFORMED})
-KINDS = frozenset({SITE_ASSESSMENT_CATEGORY, WORK_REPORT_CATEGORY})
+KINDS = frozenset({SITE_ASSESSMENT_CATEGORY, WORK_REPORT_CATEGORY, COMPLETION_REPORT_CATEGORY})
 
 
 def _utcnow() -> datetime:
@@ -110,9 +111,9 @@ def _add_event(
 
 def _default_settings_for_kind(kind: str) -> dict:
     folder = "Proposal Photos" if kind == SITE_ASSESSMENT_CATEGORY else "Invoice Photos"
-    # Additional Comments required on Work Report close-out only — not globally for all Fieldwork kinds.
+    # Kept for older records/clients; no longer enforced on submit.
     return {
-        "require_final_comments": kind == WORK_REPORT_CATEGORY,
+        "require_final_comments": False,
         "require_min_photos": 0,
         "default_pictures_folder": folder,
     }
@@ -140,8 +141,7 @@ def _settings_from_template(tpl: FormTemplate, kind: str) -> dict:
     base = _default_settings_for_kind(kind)
     definition = tpl.definition if isinstance(tpl.definition, dict) else {}
     fw = definition.get("fieldwork_settings") if isinstance(definition.get("fieldwork_settings"), dict) else {}
-    if "require_final_comments" in fw:
-        base["require_final_comments"] = bool(fw["require_final_comments"])
+    # Final comments are decided by the report type (see _default_settings_for_kind), not per template.
     if "require_min_photos" in fw:
         try:
             base["require_min_photos"] = max(0, int(fw["require_min_photos"]))
@@ -152,6 +152,21 @@ def _settings_from_template(tpl: FormTemplate, kind: str) -> dict:
         kind=kind,
     )
     return base
+
+
+def _workflow_hook(db: Session, proj: Project, row: FieldworkRecord, user: User, handler_name: str) -> None:
+    """Advance the project workflow when the completion report changes review state."""
+    from ..services import project_workflow as wf
+
+    if not wf.is_completion_record(row):
+        return
+    try:
+        if getattr(proj, "is_bidding", False):
+            return
+        getattr(wf, handler_name)(db, proj, user.id)
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 def _photo_to_dict(p: FieldworkPhotoObservation) -> dict:
@@ -353,7 +368,7 @@ def _validate_photos_for_submit(db: Session, record: FieldworkRecord) -> None:
 
 
 class FieldworkCreateBody(BaseModel):
-    kind: str = Field(..., description="site_assessment | work_report")
+    kind: str = Field(..., description="site_assessment | work_report | completion_report")
     form_template_id: str
     form_payload: Optional[dict] = None
 
@@ -629,7 +644,7 @@ def create_fieldwork_record(
     assert_fieldwork_project(db, user, proj, "write")
     kind = (body.kind or "").strip().lower()
     if kind not in KINDS:
-        raise HTTPException(status_code=400, detail="kind must be site_assessment or work_report")
+        raise HTTPException(status_code=400, detail="kind must be site_assessment, work_report or completion_report")
     try:
         tid = uuid.UUID(str(body.form_template_id))
     except Exception:
@@ -823,9 +838,8 @@ def submit_fieldwork_record(
     _bump_row_version(row, body.expected_row_version)
     if body.final_comments is not None:
         row.final_comments = body.final_comments
-    settings = row.settings_snapshot if isinstance(row.settings_snapshot, dict) else {}
-    if settings.get("require_final_comments", False) and not (row.final_comments or "").strip():
-        raise HTTPException(status_code=400, detail="final_comments are required before submit")
+    # No separate "final comments" gate: comments live in the form's Additional Comments block,
+    # and the form's own required fields are validated by the client before submit.
     _validate_photos_for_submit(db, row)
     prev = row.status
     row.status = STATUS_SUBMITTED
@@ -844,6 +858,7 @@ def submit_fieldwork_record(
     )
     db.commit()
     db.refresh(row)
+    _workflow_hook(db, proj, row, user, "on_completion_report_submitted")
     return _record_to_dict(db, row, include_photos=True, include_events=True)
 
 
@@ -886,6 +901,7 @@ def request_fieldwork_changes(
     )
     db.commit()
     db.refresh(row)
+    _workflow_hook(db, proj, row, user, "on_completion_report_changes_requested")
     return _record_to_dict(db, row, include_photos=True, include_events=True)
 
 
@@ -926,6 +942,7 @@ def approve_fieldwork_record(
     )
     db.commit()
     db.refresh(row)
+    _workflow_hook(db, proj, row, user, "on_completion_report_approved")
     return _record_to_dict(db, row, include_photos=True, include_events=True)
 
 

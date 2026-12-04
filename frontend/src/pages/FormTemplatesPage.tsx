@@ -51,6 +51,10 @@ type FormTemplatesPageProps = {
   embedded?: boolean;
   /** Fieldwork only: scopes list + editor paths to a business line. */
   businessLine?: 'construction' | 'repairs_maintenance';
+  /** Fieldwork only: limit the list to these template categories. */
+  categories?: string[];
+  /** Fieldwork only: category preselected when "New template" is clicked. */
+  newCategory?: string;
 };
 
 const LIST_GRID_COLS_SAFETY =
@@ -72,6 +76,7 @@ function templateTypeLabel(category: string | null | undefined): string {
   if (cat === 'employee_review') return 'Employee review';
   if (cat === 'site_assessment') return 'Site assessment';
   if (cat === 'work_report') return 'Work report';
+  if (cat === 'completion_report') return 'Completion report';
   return 'Inspection';
 }
 
@@ -79,6 +84,8 @@ export default function FormTemplatesPage({
   variant = 'safety',
   embedded = false,
   businessLine,
+  categories,
+  newCategory,
 }: FormTemplatesPageProps) {
   const qc = useQueryClient();
   const nav = useNavigate();
@@ -123,9 +130,13 @@ export default function FormTemplatesPage({
 
   const filteredRows = useMemo(() => {
     // Safety Documents hub must never list Fieldwork templates (API also filters).
-    const domainRows = isHr || isFieldwork
+    const domainRows = isHr
       ? rows
-      : rows.filter((r) => !FIELDWORK_TEMPLATE_CATEGORIES.has(String(r.category || '').toLowerCase()));
+      : isFieldwork
+        ? categories?.length
+          ? rows.filter((r) => categories.includes(String(r.category || '').toLowerCase()))
+          : rows
+        : rows.filter((r) => !FIELDWORK_TEMPLATE_CATEGORIES.has(String(r.category || '').toLowerCase()));
     const s = searchQuery.trim().toLowerCase();
     if (!s) return domainRows;
     return domainRows.filter((r) => {
@@ -136,10 +147,14 @@ export default function FormTemplatesPage({
       const defVer = String(r.definition_version ?? '');
       return name.includes(s) || cat.includes(s) || desc.includes(s) || ver.includes(s) || defVer.includes(s);
     });
-  }, [rows, searchQuery, isHr, isFieldwork]);
+  }, [rows, searchQuery, isHr, isFieldwork, categories]);
 
   const openNewTemplate = () => {
-    nav(`${editorBasePath}/new`);
+    nav(
+      isFieldwork && newCategory
+        ? `${editorBasePath}/new?category=${encodeURIComponent(newCategory)}`
+        : `${editorBasePath}/new`,
+    );
   };
 
   const deleteMut = useMutation({
@@ -202,8 +217,12 @@ export default function FormTemplatesPage({
       ? 'Site Assessment (Opportunity / quote) and Work Report (Project / execution) templates. Configure required fields, photos, and final comments in the editor.'
       : 'Build reusable safety forms. Save in the editor updates what users see when starting inspections.';
 
-  const showEmptyList = !isLoading && rows.length === 0;
-  const showNoMatches = !isLoading && rows.length > 0 && filteredRows.length === 0;
+  const scopedRowCount =
+    isFieldwork && categories?.length
+      ? rows.filter((r) => categories.includes(String(r.category || '').toLowerCase())).length
+      : rows.length;
+  const showEmptyList = !isLoading && scopedRowCount === 0;
+  const showNoMatches = !isLoading && scopedRowCount > 0 && filteredRows.length === 0;
   const listGridCols = isHr ? LIST_GRID_COLS_HR : LIST_GRID_COLS_SAFETY;
   const showTypeColumn = !isHr;
 

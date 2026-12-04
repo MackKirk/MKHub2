@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
+import { isActiveExecutionStatusLabel } from '@/lib/projectUi';
 import { api } from '@/lib/api';
 import ProposalForm from '@/components/ProposalForm';
 import {
@@ -137,7 +138,7 @@ export default function ProjectProposalTab({
     if (isBidding) {
       return statusLabelLower === 'prospecting';
     }
-    return statusLabelLower === 'in progress';
+    return isActiveExecutionStatusLabel(statusLabelLower);
   }, [statusLabel, isBidding]);
 
   const canEdit = useMemo(() => {

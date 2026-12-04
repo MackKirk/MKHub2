@@ -685,7 +685,7 @@ class FieldworkRecord(Base):
     project_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    # site_assessment | work_report
+    # site_assessment | work_report | completion_report
     kind: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     form_template_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("form_templates.id", ondelete="SET NULL"), nullable=True, index=True
@@ -3893,6 +3893,47 @@ class ShiftResponse(Base):
     __table_args__ = (
         Index("idx_shift_responses_worker_created", "worker_id", "created_at"),
     )
+
+
+class ProjectStatusHistory(Base):
+    """Append-only log of project status transitions (automatic and manual)."""
+    __tablename__ = "project_status_history"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    from_status_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    from_status_label: Mapped[Optional[str]] = mapped_column(String(100))
+    from_workflow_key: Mapped[Optional[str]] = mapped_column(String(50))
+    to_status_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    to_status_label: Mapped[Optional[str]] = mapped_column(String(100))
+    to_workflow_key: Mapped[Optional[str]] = mapped_column(String(50))
+    # auto | scheduler | manual (admin force / PATCH) | action (foreman/billing button)
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="auto")
+    reason: Mapped[Optional[str]] = mapped_column(Text)
+    actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    context: Mapped[Optional[dict]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+    __table_args__ = (
+        Index("idx_project_status_history_project_created", "project_id", "created_at"),
+    )
+
+
+class ProjectWorkflowAlert(Base):
+    """De-duplicates workflow alerts (e.g. shift starts with no confirmed foreman)."""
+    __tablename__ = "project_workflow_alerts"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    dedupe_key: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
+    kind: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
 
 class ShiftNoteTemplate(Base):

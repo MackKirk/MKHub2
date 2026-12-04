@@ -5,6 +5,7 @@ import * as Notifications from "expo-notifications";
 import Constants from "expo-constants";
 import { CommonActions } from "@react-navigation/native";
 import { navigationRef } from "../navigation/HubMenuProvider";
+import { openNotificationTarget } from "./inboxNavigation";
 import { registerDeviceToken, unregisterDeviceToken } from "../services/notifications";
 import { isWeekday } from "./workdays";
 import { BLAIR_HOURS_PHOTO, BLAIR_HOURS_TITLE, isBlairHoursJoke } from "./blairHoursJoke";
@@ -47,7 +48,25 @@ function goToClock(): void {
 }
 
 export function attachHoursReminderListeners(): () => void {
-  const received = Notifications.addNotificationResponseReceivedListener(() => {
+  const received = Notifications.addNotificationResponseReceivedListener((response) => {
+    const data = response.notification.request.content.data as Record<string, unknown> | undefined;
+    const type = typeof data?.type === "string" ? data.type : "";
+    if (type === "shift" || type === "project_workflow") {
+      void openNotificationTarget({
+        id: "",
+        title: typeof data?.title === "string" ? data.title : "",
+        message: typeof data?.message === "string" ? data.message : "",
+        type,
+        read: false,
+        created_at: new Date().toISOString(),
+        link: typeof data?.link === "string" ? data.link : null,
+        metadata:
+          data?.metadata && typeof data.metadata === "object"
+            ? (data.metadata as Record<string, unknown>)
+            : null
+      });
+      return;
+    }
     goToClock();
   });
   return () => received.remove();
@@ -57,6 +76,11 @@ async function ensureAndroidChannel(): Promise<void> {
   if (Platform.OS !== "android") return;
   await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
     name: "Hours reminders",
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 180, 80, 180]
+  });
+  await Notifications.setNotificationChannelAsync("shifts", {
+    name: "Shifts and project updates",
     importance: Notifications.AndroidImportance.HIGH,
     vibrationPattern: [0, 180, 80, 180]
   });

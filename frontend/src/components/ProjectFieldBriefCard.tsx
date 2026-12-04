@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
+import { Package } from 'lucide-react';
 import { api } from '@/lib/api';
 import { editFieldBriefQuickInfo } from '@/lib/formModalQuickInfo';
 import {
@@ -43,10 +44,14 @@ function normalizeMaterialRows(raw: CrewMaterialItem[] | null | undefined): Crew
   }));
 }
 
-export function projectHasFieldBriefContent(proj: ProjectFieldBriefData | null | undefined): boolean {
+export function projectHasFieldBriefContent(
+  proj: ProjectFieldBriefData | null | undefined,
+  opts?: { includeMaterials?: boolean },
+): boolean {
   if (!proj) return false;
   const scope = proj.scope_of_work?.trim();
   const job = proj.job_completion_estimate?.trim();
+  if (opts?.includeMaterials === false) return !!(scope || job);
   const materials = normalizeMaterialRows(proj.crew_material_list).filter((m) => m.name.trim());
   return !!(scope || job || materials.length > 0);
 }
@@ -56,6 +61,12 @@ type ProjectFieldBriefCardProps = {
   proj: ProjectFieldBriefData;
   hasEditPermission: boolean;
   designSystem?: boolean;
+  /** Render without its own card so it can live inside a shared card. */
+  embedded?: boolean;
+  /** Material List lives in its own card (see ProjectMaterialListCard). */
+  hideMaterials?: boolean;
+  /** Body scrolls instead of growing past the sibling Job progress column. */
+  scrollBody?: boolean;
   onSaved: (updated: ProjectFieldBriefData) => void | Promise<void>;
 };
 
@@ -64,6 +75,9 @@ export default function ProjectFieldBriefCard({
   proj,
   hasEditPermission,
   designSystem = false,
+  embedded = false,
+  hideMaterials = false,
+  scrollBody = false,
   onSaved,
 }: ProjectFieldBriefCardProps) {
   const [editOpen, setEditOpen] = useState(false);
@@ -73,7 +87,7 @@ export default function ProjectFieldBriefCard({
     [proj.crew_material_list],
   );
 
-  const visible = projectHasFieldBriefContent(proj) || hasEditPermission;
+  const visible = projectHasFieldBriefContent(proj, { includeMaterials: !hideMaterials }) || hasEditPermission;
   if (!visible) return null;
 
   const scopeValue = proj.scope_of_work?.trim();
@@ -105,18 +119,33 @@ export default function ProjectFieldBriefCard({
         value={jceValue || <span className="italic text-gray-600">Not specified</span>}
       />
 
-      <div className="border-t border-gray-100 pt-4">
-        <div className="mb-3 text-sm font-semibold text-gray-900">Material List</div>
-        <p className={uiCx(uiTypography.helper, 'mb-3')}>
-          Product lines from the Costs tab. Edit materials in Costs to update this list.
-        </p>
-        <AppTable
-          columns={['Material', 'Qty', 'Unit', 'Notes']}
-          rows={materialRows}
-          emptyState="No materials in Costs yet"
-        />
-      </div>
+      {hideMaterials ? null : (
+        <div className="border-t border-gray-100 pt-4">
+          <div className="mb-3 text-sm font-semibold text-gray-900">Material List</div>
+          <p className={uiCx(uiTypography.helper, 'mb-3')}>
+            Product lines from the Costs tab. Edit materials in Costs to update this list.
+          </p>
+          <AppTable
+            columns={['Material', 'Qty', 'Unit', 'Notes']}
+            rows={materialRows}
+            emptyState="No materials in Costs yet"
+          />
+        </div>
+      )}
     </div>
+  );
+
+  const fieldBriefHeader = (
+    <AppSectionHeader
+      title="Field Brief"
+      description="Scope, materials from Costs, and estimated job completion for the crew."
+      {...appSectionPresetProps('fieldBrief')}
+      action={
+        hasEditPermission ? (
+          <AppHeroEditButton title="Edit Field Brief" onClick={() => setEditOpen(true)} />
+        ) : null
+      }
+    />
   );
 
   const legacyBody = (
@@ -170,19 +199,25 @@ export default function ProjectFieldBriefCard({
   return (
     <>
       {designSystem ? (
-        <AppCard>
-          <AppSectionHeader
-            title="Field Brief"
-            description="Scope, materials from Costs, and estimated job completion for the crew."
-            {...appSectionPresetProps('fieldBrief')}
-            action={
-              hasEditPermission ? (
-                <AppHeroEditButton title="Edit Field Brief" onClick={() => setEditOpen(true)} />
-              ) : null
-            }
-          />
-          {designSystemBody}
-        </AppCard>
+        embedded ? (
+          <section className={scrollBody ? 'flex h-full min-h-0 flex-col' : undefined}>
+            {fieldBriefHeader}
+            <div
+              className={
+                scrollBody
+                  ? 'min-h-0 flex-1 overflow-y-auto pr-1 max-h-[calc(8*2rem+7*0.375rem)] lg:max-h-none'
+                  : undefined
+              }
+            >
+              {designSystemBody}
+            </div>
+          </section>
+        ) : (
+          <AppCard>
+            {fieldBriefHeader}
+            {designSystemBody}
+          </AppCard>
+        )
       ) : (
         <div className="rounded-xl border bg-white p-4">
           <div className="mb-2 flex items-center gap-1.5">
@@ -205,6 +240,47 @@ export default function ProjectFieldBriefCard({
         />
       ) : null}
     </>
+  );
+}
+
+/** Material lines coming from the Costs tab, shown as their own overview card. */
+export function ProjectMaterialListCard({
+  proj,
+  hasEditPermission,
+}: {
+  proj: ProjectFieldBriefData;
+  hasEditPermission: boolean;
+}) {
+  const materials = useMemo(
+    () => normalizeMaterialRows(proj.crew_material_list).filter((m) => m.name.trim()),
+    [proj.crew_material_list],
+  );
+  if (!materials.length && !hasEditPermission) return null;
+
+  const rows = materials.map((item) => [
+    <span key={`${item.id}-name`} className="font-semibold text-gray-900">
+      {item.name}
+    </span>,
+    item.quantity?.trim() || '—',
+    item.unit?.trim() || '—',
+    item.notes?.trim() || '—',
+  ]);
+
+  return (
+    <AppCard>
+      <AppSectionHeader
+        title="Material List"
+        description="Product lines from the Costs tab. Edit materials in Costs to update this list."
+        icon={<Package className="h-4 w-4" />}
+      />
+      <div className="mt-3">
+        <AppTable
+          columns={['Material', 'Qty', 'Unit', 'Notes']}
+          rows={rows}
+          emptyState="No materials in Costs yet"
+        />
+      </div>
+    </AppCard>
   );
 }
 

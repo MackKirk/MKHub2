@@ -2,13 +2,18 @@
 Notification service for push and email.
 Respects user preferences and quiet hours.
 """
+import threading
+import uuid
 from datetime import datetime, time
 from typing import Optional, Dict, Any
 from sqlalchemy.orm import Session
 import pytz
+import structlog
 
 from ..models.models import Notification, UserNotificationPreference, User
 from ..config import settings
+
+logger = structlog.get_logger()
 
 
 def is_quiet_hours(user_pref: Optional[Dict], timezone_str: str = "America/Vancouver") -> bool:
@@ -129,11 +134,77 @@ def create_notification(
     db.add(notification)
     db.commit()
     db.refresh(notification)
-    
-    # TODO: Actually send the notification via push service or email service
-    # For now, we just create the record
-    
+
+    if channel == "push":
+        try:
+            dispatch_expo_push(db, user_id, template_key, payload_json)
+        except Exception as exc:
+            db.rollback()
+            logger.warning("expo_push_dispatch_failed", error=str(exc))
+
     return notification
+
+
+# Only these notification types are mirrored to the phone as a real push.
+EXPO_PUSH_TYPES = {"shift", "project_workflow"}
+EXPO_PUSH_CHANNEL_ID = "shifts"
+
+
+def _send_expo_push_and_prune(tokens: list, title: str, body: str, data: Dict[str, Any]) -> None:
+    from .expo_push import send_expo_push
+
+    stale = send_expo_push(tokens, title=title, body=body, data=data, channel_id=EXPO_PUSH_CHANNEL_ID)
+    if not stale:
+        return
+    from ..db import SessionLocal
+    from ..models.models import DevicePushToken
+
+    db = SessionLocal()
+    try:
+        db.query(DevicePushToken).filter(DevicePushToken.token.in_(stale)).delete(synchronize_session=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+def dispatch_expo_push(
+    db: Session,
+    user_id: Any,
+    template_key: Optional[str],
+    payload: Optional[Dict[str, Any]],
+) -> bool:
+    """Send a stored in-app notice to the user's registered phones (background thread)."""
+    from ..models.models import DevicePushToken
+
+    if not isinstance(payload, dict) or payload.get("type") not in EXPO_PUSH_TYPES:
+        return False
+    title = str(payload.get("title") or "").strip()
+    body = str(payload.get("message") or "").strip()
+    if not title and not body:
+        return False
+    try:
+        uid = uuid.UUID(str(user_id))
+    except (ValueError, TypeError):
+        return False
+    tokens = [row.token for row in db.query(DevicePushToken).filter(DevicePushToken.user_id == uid).all()]
+    if not tokens:
+        return False
+    data = {
+        "type": payload.get("type"),
+        "link": payload.get("link"),
+        "title": title,
+        "message": body,
+        "metadata": payload.get("metadata") or {},
+        "template_key": template_key,
+    }
+    threading.Thread(
+        target=_send_expo_push_and_prune,
+        args=(tokens, title or "MK Hub", body, data),
+        daemon=True,
+    ).start()
+    return True
 
 
 def send_shift_notification(

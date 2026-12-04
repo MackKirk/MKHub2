@@ -5,28 +5,6 @@ import uuid
 from typing import Any, Optional
 
 
-def normalize_template_phases(raw: Any) -> list[dict]:
-    if not isinstance(raw, list):
-        return []
-    out: list[dict] = []
-    for i, item in enumerate(raw):
-        if isinstance(item, str):
-            label = item.strip()
-            if not label:
-                continue
-            key = f"phase_{i + 1}"
-            out.append({"key": key, "label": label})
-            continue
-        if not isinstance(item, dict):
-            continue
-        label = str(item.get("label") or item.get("name") or "").strip()
-        if not label:
-            continue
-        key = str(item.get("key") or "").strip() or f"phase_{i + 1}"
-        out.append({"key": key[:80], "label": label[:255]})
-    return out
-
-
 def _phase_row(
     *,
     label: str,
@@ -51,28 +29,6 @@ def _phase_row(
     if src_name:
         row["source_template_name"] = src_name[:255]
     return row
-
-
-def instantiate_phases_from_template(
-    template_phases: Any,
-    *,
-    start_sort: int = 0,
-    source_template_id: Optional[str] = None,
-    source_template_name: Optional[str] = None,
-) -> list[dict]:
-    phases = normalize_template_phases(template_phases)
-    out: list[dict] = []
-    for i, p in enumerate(phases):
-        out.append(
-            _phase_row(
-                label=p["label"],
-                key=p["key"],
-                sort=start_sort + i,
-                source_template_id=source_template_id,
-                source_template_name=source_template_name,
-            )
-        )
-    return out
 
 
 def normalize_project_phases(raw: Any) -> list[dict]:
@@ -108,22 +64,9 @@ def normalize_project_phases(raw: Any) -> list[dict]:
     return out
 
 
-def append_template_phases(
-    existing: Any,
-    template_phases: Any,
-    *,
-    source_template_id: Optional[str] = None,
-    source_template_name: Optional[str] = None,
-) -> list[dict]:
-    """Append template phases after existing ones (multi-template support)."""
-    current = normalize_project_phases(existing)
-    added = instantiate_phases_from_template(
-        template_phases,
-        start_sort=len(current),
-        source_template_id=source_template_id,
-        source_template_name=source_template_name,
-    )
-    return normalize_project_phases([*current, *added])
+def _label_key(label: str, fallback_n: int) -> str:
+    key = label.lower().replace(" ", "_").replace("/", "_")
+    return "".join(ch for ch in key if ch.isalnum() or ch == "_")[:80] or f"phase_{fallback_n}"
 
 
 def add_manual_phase(existing: Any, label: str) -> list[dict]:
@@ -131,14 +74,26 @@ def add_manual_phase(existing: Any, label: str) -> list[dict]:
     cleaned = (label or "").strip()
     if not cleaned:
         raise ValueError("label is required")
-    key = (
-        cleaned.lower()
-        .replace(" ", "_")
-        .replace("/", "_")
-    )
-    key = "".join(ch for ch in key if ch.isalnum() or ch == "_")[:80] or f"phase_{len(current) + 1}"
-    current.append(_phase_row(label=cleaned, key=key, sort=len(current)))
+    current.append(_phase_row(label=cleaned, key=_label_key(cleaned, len(current) + 1), sort=len(current)))
     return normalize_project_phases(current)
+
+
+def append_phases_by_label(existing: Any, labels: list[str]) -> tuple[list[dict], int]:
+    """Append several phases at once (e.g. a pasted list). Skips labels already on the project.
+
+    Returns (phases, added_count).
+    """
+    current = normalize_project_phases(existing)
+    seen = {p["label"].strip().casefold() for p in current}
+    added = 0
+    for raw in labels:
+        label = (raw or "").strip()
+        if not label or label.casefold() in seen:
+            continue
+        seen.add(label.casefold())
+        current.append(_phase_row(label=label, key=_label_key(label, len(current) + 1), sort=len(current)))
+        added += 1
+    return normalize_project_phases(current), added
 
 
 def remove_phase(existing: Any, phase_id: str) -> list[dict]:

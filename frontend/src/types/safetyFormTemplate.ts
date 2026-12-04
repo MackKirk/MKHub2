@@ -74,9 +74,8 @@ export type SignatureRolePolicy = {
   mode?: 'typed' | 'drawn' | 'any';
 };
 
-/** Optional Fieldwork template settings (Site Assessment / Work Report). */
+/** Optional Fieldwork template settings (Site Assessment / Work Report / Completion Report). */
 export type FieldworkTemplateSettings = {
-  require_final_comments?: boolean;
   require_min_photos?: number;
   default_pictures_folder?: string;
   /** Which business lines may use this template. Missing → R&M only (legacy). */
@@ -274,7 +273,6 @@ export function normalizeDefinition(raw: unknown): SafetyFormDefinition {
   if (fwRaw && typeof fwRaw === 'object' && !Array.isArray(fwRaw)) {
     const fw = fwRaw as Record<string, unknown>;
     fieldwork_settings = {};
-    if ('require_final_comments' in fw) fieldwork_settings.require_final_comments = Boolean(fw.require_final_comments);
     if ('require_min_photos' in fw) {
       const n = Number(fw.require_min_photos);
       fieldwork_settings.require_min_photos = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;

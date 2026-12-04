@@ -1,21 +1,16 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { CheckSquare2, ListChecks, Plus, Square, Trash2 } from 'lucide-react';
+import { CheckSquare2, ListChecks, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import { ApiError, api, formatApiErrorDetail } from '@/lib/api';
-import { useConfirm } from '@/components/ConfirmProvider';
+import ProjectWorkPhasePasteModal from '@/components/ProjectWorkPhasePasteModal';
 import {
   AppButton,
   AppCard,
-  AppCheckbox,
   AppEmptyState,
-  AppFormModal,
-  AppInput,
   AppListRowIconButton,
   AppSectionHeader,
-  AppSelect,
   uiCx,
-  uiLayout,
   uiSpacing,
   uiTypography,
 } from '@/components/ui';
@@ -30,17 +25,10 @@ export type WorkPhase = {
   source_template_name?: string | null;
 };
 
-export type WorkPhaseTemplate = {
-  id: string;
-  name: string;
-  description?: string | null;
-  business_line?: string | null;
-  phases: { key: string; label: string }[];
-};
+export type WorkPhasePayload = PhasesPayload;
 
 type PhasesPayload = {
   work_phases: WorkPhase[];
-  work_phase_template_id?: string | null;
   progress?: number | null;
   progress_from_phases?: number | null;
 };
@@ -53,23 +41,39 @@ type Props = {
   /** When project payload already has phases, use as initial; still refetch on actions. */
   initialPhases?: WorkPhase[] | null;
   onProgressSynced?: (progress: number | null | undefined) => void;
+  /** Let the project foreman check phases off even without project edit access. */
+  foremanCanToggle?: boolean;
+  /** Render without its own card so it can live inside a shared card. */
+  embedded?: boolean;
+  /** Keep the phase list this many rows tall; extra phases scroll inside it. */
+  visibleRows?: number;
 };
 
 export default function ProjectWorkPhasesCard({
   projectId,
-  businessLine,
   canEdit,
   useDesignSystem = true,
   initialPhases,
   onProgressSynced,
+  foremanCanToggle = false,
+  embedded = false,
+  visibleRows,
 }: Props) {
   const qc = useQueryClient();
-  const confirm = useConfirm();
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [templateId, setTemplateId] = useState('');
-  const [replaceOnApply, setReplaceOnApply] = useState(false);
-  const [newLabel, setNewLabel] = useState('');
+  const { data: workflow } = useQuery({
+    queryKey: ['project-workflow', projectId],
+    queryFn: () =>
+      api<{ foreman?: { is_current_user?: boolean } }>(
+        'GET',
+        `/projects/${encodeURIComponent(projectId)}/workflow`
+      ),
+    enabled: !!projectId && foremanCanToggle && !canEdit,
+  });
+  const canToggle = canEdit || Boolean(foremanCanToggle && workflow?.foreman?.is_current_user);
 
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState('');
   const { data, isLoading } = useQuery({
     queryKey: ['project-work-phases', projectId],
     queryFn: () => api<PhasesPayload>('GET', `/projects/${encodeURIComponent(projectId)}/work-phases`),
@@ -78,7 +82,6 @@ export default function ProjectWorkPhasesCard({
       initialPhases && initialPhases.length
         ? {
             work_phases: initialPhases,
-            work_phase_template_id: null,
             progress: null,
             progress_from_phases: null,
           }
@@ -90,17 +93,6 @@ export default function ProjectWorkPhasesCard({
     return rows.sort((a, b) => (a.sort || 0) - (b.sort || 0));
   }, [data?.work_phases]);
 
-  const { data: templates = [] } = useQuery({
-    queryKey: ['work-phase-templates', businessLine || ''],
-    queryFn: () => {
-      const qs = businessLine
-        ? `?business_line=${encodeURIComponent(businessLine)}`
-        : '';
-      return api<WorkPhaseTemplate[]>('GET', `/work-phase-templates${qs}`);
-    },
-    enabled: pickerOpen || phases.length === 0,
-  });
-
   const syncProjectCache = (payload: PhasesPayload) => {
     qc.setQueryData(['project-work-phases', projectId], payload);
     qc.setQueryData(['project', projectId], (old: Record<string, unknown> | undefined) =>
@@ -108,66 +100,55 @@ export default function ProjectWorkPhasesCard({
         ? {
             ...old,
             work_phases: payload.work_phases,
-            work_phase_template_id: payload.work_phase_template_id,
             progress: payload.progress,
           }
         : old
     );
     onProgressSynced?.(payload.progress);
+    // The workflow card's Complete work button depends on these phases.
+    qc.invalidateQueries({ queryKey: ['project-workflow', projectId] });
   };
 
-  const applyMut = useMutation({
-    mutationFn: ({ tid, replace }: { tid: string; replace: boolean }) =>
-      api<PhasesPayload>('POST', `/projects/${encodeURIComponent(projectId)}/work-phases/apply-template`, {
-        template_id: tid,
-        replace,
-      }),
-    onSuccess: (payload, vars) => {
-      syncProjectCache(payload);
-      setPickerOpen(false);
-      setTemplateId('');
-      setReplaceOnApply(false);
-      toast.success(vars.replace ? 'Progress map replaced' : 'Template phases added');
-    },
-    onError: (err) => {
-      toast.error(
-        err instanceof ApiError
-          ? formatApiErrorDetail(err) || err.message
-          : 'Could not apply template'
-      );
-    },
-  });
-
-  const addMut = useMutation({
-    mutationFn: (label: string) =>
-      api<PhasesPayload>('POST', `/projects/${encodeURIComponent(projectId)}/work-phases`, {
-        label,
-      }),
-    onSuccess: (payload) => {
-      syncProjectCache(payload);
-      setNewLabel('');
-      toast.success('Phase added');
-    },
-    onError: (err) => {
-      toast.error(
-        err instanceof ApiError
-          ? formatApiErrorDetail(err) || err.message
-          : 'Could not add phase'
-      );
-    },
-  });
+  const phasesKey = ['project-work-phases', projectId] as const;
+  const toggleKey = ['work-phase-toggle', projectId] as const;
 
   const toggleMut = useMutation({
+    mutationKey: toggleKey,
+    // Same scope = run one after another. Each PATCH rewrites the whole phase list on the
+    // server, so parallel requests for different phases could overwrite each other.
+    scope: { id: `work-phase-toggle:${projectId}` },
     mutationFn: ({ phaseId, done }: { phaseId: string; done: boolean }) =>
       api<PhasesPayload>(
         'PATCH',
         `/projects/${encodeURIComponent(projectId)}/work-phases/${encodeURIComponent(phaseId)}`,
         { done }
       ),
-    onSuccess: (payload) => {
-      syncProjectCache(payload);
+    // Flip the checkbox immediately; the server response only confirms it.
+    onMutate: async ({ phaseId, done }) => {
+      await qc.cancelQueries({ queryKey: phasesKey });
+      const previous = qc.getQueryData<PhasesPayload>(phasesKey);
+      if (previous) {
+        const next = previous.work_phases.map((p) => (p.id === phaseId ? { ...p, done } : p));
+        const doneCount = next.filter((p) => p.done).length;
+        qc.setQueryData<PhasesPayload>(phasesKey, {
+          ...previous,
+          work_phases: next,
+          progress_from_phases: next.length ? Math.round((100 * doneCount) / next.length) : null,
+        });
+      }
+      return { previous };
     },
-    onError: (err) => {
+    onSuccess: (payload) => {
+      // With several clicks in flight, only the last response may overwrite the list,
+      // otherwise an older answer would briefly undo a newer click.
+      if (qc.isMutating({ mutationKey: toggleKey }) > 1) return;
+      qc.setQueryData(phasesKey, payload);
+      // Updating the whole project re-renders the page, so let the checkbox paint first.
+      window.setTimeout(() => syncProjectCache(payload), 0);
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previous) qc.setQueryData(phasesKey, context.previous);
+      qc.invalidateQueries({ queryKey: phasesKey });
       toast.error(
         err instanceof ApiError
           ? formatApiErrorDetail(err) || err.message
@@ -188,15 +169,39 @@ export default function ProjectWorkPhasesCard({
     onError: () => toast.error('Could not remove phase'),
   });
 
-  const clearMut = useMutation({
-    mutationFn: () =>
-      api<PhasesPayload>('DELETE', `/projects/${encodeURIComponent(projectId)}/work-phases`),
+  const renameMut = useMutation({
+    // Same scope as the checkbox saves: each PATCH rewrites the whole phase list on the server.
+    scope: { id: `work-phase-toggle:${projectId}` },
+    mutationFn: ({ phaseId, label }: { phaseId: string; label: string }) =>
+      api<PhasesPayload>(
+        'PATCH',
+        `/projects/${encodeURIComponent(projectId)}/work-phases/${encodeURIComponent(phaseId)}`,
+        { label }
+      ),
     onSuccess: (payload) => {
       syncProjectCache(payload);
-      toast.success('Progress map cleared');
+      setEditingId(null);
     },
-    onError: () => toast.error('Could not clear progress map'),
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? formatApiErrorDetail(err) || err.message : 'Could not rename phase'
+      );
+    },
   });
+
+  const startEditing = (phase: WorkPhase) => {
+    setEditingId(phase.id);
+    setEditingValue(phase.label);
+  };
+
+  const commitEditing = (phase: WorkPhase) => {
+    const label = editingValue.trim();
+    if (!label || label === phase.label) {
+      setEditingId(null);
+      return;
+    }
+    renameMut.mutate({ phaseId: phase.id, label });
+  };
 
   const doneCount = phases.filter((p) => p.done).length;
   const pct =
@@ -206,22 +211,30 @@ export default function ProjectWorkPhasesCard({
         ? Math.round((100 * doneCount) / phases.length)
         : null;
 
-  const submitNewPhase = () => {
-    const label = newLabel.trim();
-    if (!label || addMut.isPending) return;
-    addMut.mutate(label);
-  };
+  // One row is the h-8 remove control; space-y-1.5 is the gap between rows.
+  // Min height keeps the default of N rows; flex-1 lets the list grow when the Field Brief is taller.
+  const pinActions = embedded && !!visibleRows;
+  const listBoxStyle = visibleRows
+    ? { minHeight: `calc(${visibleRows} * 2rem + ${Math.max(visibleRows - 1, 0)} * 0.375rem)` }
+    : undefined;
+  const listBoxClass = visibleRows
+    ? uiCx('overflow-y-auto pr-1', pinActions && 'min-h-0 flex-1')
+    : undefined;
 
   const body = (
-    <div className="space-y-3">
+    <div className={pinActions ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3'}>
       {isLoading && !phases.length ? (
-        <p className={uiTypography.helper}>Loading…</p>
+        <div className={listBoxClass} style={listBoxStyle}>
+          <p className={uiTypography.helper}>Loading…</p>
+        </div>
       ) : phases.length === 0 ? (
-        <AppEmptyState
-          title="No progress phases yet"
-          description="Add phases manually or pull in one or more templates (e.g. Pre-production, then Production)."
-          className="border-0 bg-transparent p-0 shadow-none"
-        />
+        <div className={listBoxClass} style={listBoxStyle}>
+          <AppEmptyState
+            title="No progress phases yet"
+            description="Use + to paste a list of tasks."
+            className="border-0 bg-transparent p-0 shadow-none"
+          />
+        </div>
       ) : (
         <>
           <div className="flex items-center justify-between gap-2">
@@ -230,26 +243,52 @@ export default function ProjectWorkPhasesCard({
               {pct != null ? ` · ${pct}%` : ''}
             </p>
           </div>
-          <ul className="space-y-1.5">
+          <ul className={uiCx('space-y-1.5', listBoxClass)} style={listBoxStyle}>
             {phases.map((phase) => {
-              const busy =
-                (toggleMut.isPending && toggleMut.variables?.phaseId === phase.id) ||
-                (removeMut.isPending && removeMut.variables === phase.id);
+              // The checkbox already reflects the click, so toggling is never blocked while saving.
+              const busy = removeMut.isPending && removeMut.variables === phase.id;
               return (
-                <li key={phase.id} className="flex items-start gap-1">
+                <li key={phase.id} className="flex items-center gap-1">
+                  {editingId === phase.id ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5 px-2">
+                      <span className="flex shrink-0 text-gray-300">
+                        <Square className="h-4.5 w-4.5" aria-hidden />
+                      </span>
+                      <input
+                        autoFocus
+                        value={editingValue}
+                        maxLength={255}
+                        disabled={renameMut.isPending}
+                        aria-label={`Rename ${phase.label}`}
+                        onChange={(e) => setEditingValue(e.target.value)}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onBlur={() => commitEditing(phase)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitEditing(phase);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditingId(null);
+                          }
+                        }}
+                        className="h-8 min-w-0 flex-1 rounded-lg border border-gray-300 px-2.5 text-sm font-medium text-gray-900 outline-none focus:border-brand-red focus:ring-2 focus:ring-brand-red/20"
+                      />
+                    </div>
+                  ) : (
                   <button
                     type="button"
-                    disabled={!canEdit || busy}
+                    disabled={!canToggle || busy}
                     onClick={() =>
-                      canEdit && toggleMut.mutate({ phaseId: phase.id, done: !phase.done })
+                      canToggle && toggleMut.mutate({ phaseId: phase.id, done: !phase.done })
                     }
                     className={uiCx(
-                      'flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors',
-                      canEdit ? 'hover:bg-gray-50' : 'cursor-default',
+                      'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors',
+                      canToggle ? 'hover:bg-gray-50' : 'cursor-default',
                       phase.done ? 'opacity-80' : ''
                     )}
                   >
-                    <span className="mt-0.5 shrink-0 text-brand-red">
+                    <span className="flex shrink-0 text-brand-red">
                       {phase.done ? (
                         <CheckSquare2 className="h-4.5 w-4.5" aria-hidden />
                       ) : (
@@ -259,25 +298,29 @@ export default function ProjectWorkPhasesCard({
                     <span className="min-w-0">
                       <span
                         className={uiCx(
-                          'block text-sm text-gray-900',
+                          'block text-sm leading-none text-gray-900',
                           phase.done ? 'text-gray-500 line-through' : 'font-medium'
                         )}
                       >
                         {phase.label}
                       </span>
-                      {phase.source_template_name ? (
-                        <span className={uiCx(uiTypography.helper, 'mt-0.5 block truncate')}>
-                          from {phase.source_template_name}
-                        </span>
-                      ) : null}
                     </span>
                   </button>
+                  )}
+                  {canEdit && editingId !== phase.id ? (
+                    <AppListRowIconButton
+                      label={`Edit ${phase.label}`}
+                      icon={<Pencil className="h-4 w-4" />}
+                      className="shrink-0"
+                      onClick={() => startEditing(phase)}
+                    />
+                  ) : null}
                   {canEdit ? (
                     <AppListRowIconButton
                       label={`Remove ${phase.label}`}
                       icon={<Trash2 className="h-4 w-4" />}
                       disabled={busy}
-                      className="mt-1 shrink-0"
+                      className="shrink-0"
                       onClick={() => removeMut.mutate(phase.id)}
                     />
                   ) : null}
@@ -287,169 +330,61 @@ export default function ProjectWorkPhasesCard({
           </ul>
         </>
       )}
-
-      {canEdit ? (
-        <div className="space-y-2">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <AppInput
-              id="work-phase-new-label"
-              className="min-w-0 flex-1"
-              label="Add phase"
-              value={newLabel}
-              onChange={(e) => setNewLabel(e.target.value)}
-              placeholder="e.g. Scaffolding setup"
-              autoComplete="off"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  submitNewPhase();
-                }
-              }}
-            />
-            <AppButton
-              type="button"
-              size="sm"
-              loading={addMut.isPending}
-              disabled={!newLabel.trim()}
-              onClick={submitNewPhase}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add
-            </AppButton>
-          </div>
-
-          <div className={uiCx(uiLayout.actionsRow, 'flex-wrap')}>
-            <AppButton
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setReplaceOnApply(false);
-                setPickerOpen(true);
-              }}
-            >
-              Add from template
-            </AppButton>
-            {phases.length ? (
-              <AppButton
-                type="button"
-                size="sm"
-                variant="ghost"
-                loading={clearMut.isPending}
-                onClick={async () => {
-                  const result = await confirm({
-                    title: 'Clear all phases?',
-                    message: 'Removes every phase on this project. Progress % is left as-is.',
-                    confirmText: 'Clear all',
-                    cancelText: 'Cancel',
-                  });
-                  if (result !== 'confirm') return;
-                  clearMut.mutate();
-                }}
-              >
-                Clear all
-              </AppButton>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
     </div>
+  );
+
+  const phasesHeader = (
+    <AppSectionHeader
+      title="Job progress"
+      icon={<ListChecks className="h-4 w-4" />}
+      action={
+        canEdit ? (
+          <AppButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="!px-2"
+            leftIcon={<Plus className="h-4 w-4" />}
+            onClick={() => setPasteOpen(true)}
+            aria-label="Add tasks (paste a list)"
+            title="Add tasks (paste a list)"
+          />
+        ) : null
+      }
+    />
   );
 
   return (
     <>
       {useDesignSystem ? (
-        <AppCard bodyClassName={uiSpacing.cardPadding}>
-          <AppSectionHeader
-            title="Job progress"
-            description="Checklist for this job — not system Tasks. Add phases by hand or stack templates. Completing them updates progress %."
-            icon={<ListChecks className="h-4 w-4" />}
-          />
-          <div className="mt-3">{body}</div>
-        </AppCard>
+        embedded ? (
+          <section className={pinActions ? 'flex h-full min-h-0 flex-1 flex-col' : undefined}>
+            {phasesHeader}
+            <div className={pinActions ? 'mt-3 flex min-h-0 flex-1 flex-col' : 'mt-3'}>{body}</div>
+          </section>
+        ) : (
+          <AppCard bodyClassName={uiSpacing.cardPadding}>
+            {phasesHeader}
+            <div className="mt-3">{body}</div>
+          </AppCard>
+        )
       ) : (
         <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
           <h3 className="text-sm font-semibold text-gray-900">Job progress</h3>
           <p className="mt-1 text-xs text-gray-500">
-            Add phases manually or stack templates — not system Tasks.
+            Checklist for this job — not system Tasks.
           </p>
           <div className="mt-3">{body}</div>
         </div>
       )}
 
-      <AppFormModal
-        open={pickerOpen}
-        onClose={() => {
-          if (applyMut.isPending) return;
-          setPickerOpen(false);
-          setTemplateId('');
-          setReplaceOnApply(false);
-        }}
-        title="Add from template"
-        description={
-          phases.length
-            ? 'Template phases are appended to the current list. You can apply Pre-production, then Production, etc.'
-            : 'Templates quickly seed the checklist. You can still add or remove phases afterward.'
-        }
-        size="md"
-        footer={
-          <div className={uiCx(uiLayout.actionsRow, 'w-full justify-end')}>
-            <AppButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={applyMut.isPending}
-              onClick={() => {
-                setPickerOpen(false);
-                setTemplateId('');
-                setReplaceOnApply(false);
-              }}
-            >
-              Cancel
-            </AppButton>
-            <AppButton
-              type="button"
-              size="sm"
-              loading={applyMut.isPending}
-              disabled={!templateId}
-              onClick={() => applyMut.mutate({ tid: templateId, replace: replaceOnApply })}
-            >
-              {replaceOnApply ? 'Replace all' : 'Add phases'}
-            </AppButton>
-          </div>
-        }
-      >
-        {templates.length === 0 ? (
-          <p className={uiTypography.helper}>No templates available for this business line.</p>
-        ) : (
-          <div className="space-y-3">
-            <AppSelect
-              label="Template"
-              value={templateId}
-              onChange={(e) => setTemplateId(e.target.value)}
-              placeholder="Select a template…"
-              options={templates.map((t) => ({
-                value: t.id,
-                label: `${t.name}${t.phases?.length ? ` (${t.phases.length} phases)` : ''}`,
-              }))}
-            />
-            {templateId ? (
-              <ul className="space-y-1 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-sm text-gray-700">
-                {(templates.find((t) => t.id === templateId)?.phases || []).map((p) => (
-                  <li key={p.key}>• {p.label}</li>
-                ))}
-              </ul>
-            ) : null}
-            {phases.length > 0 ? (
-              <AppCheckbox
-                label="Replace existing phases instead of appending"
-                checked={replaceOnApply}
-                onChange={setReplaceOnApply}
-              />
-            ) : null}
-          </div>
-        )}
-      </AppFormModal>
+      <ProjectWorkPhasePasteModal
+        open={pasteOpen}
+        onClose={() => setPasteOpen(false)}
+        projectId={projectId}
+        existingLabels={phases.map((p) => p.label)}
+        onAdded={syncProjectCache}
+      />
     </>
   );
 }

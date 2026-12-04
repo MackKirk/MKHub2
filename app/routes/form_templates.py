@@ -164,8 +164,6 @@ def _normalize_fieldwork_settings(raw: Any) -> Optional[dict]:
     if not isinstance(raw, dict):
         return None
     out: dict = {}
-    if "require_final_comments" in raw:
-        out["require_final_comments"] = bool(raw["require_final_comments"])
     if "require_min_photos" in raw:
         try:
             out["require_min_photos"] = max(0, int(raw["require_min_photos"]))
@@ -695,7 +693,7 @@ def update_form_template(
             if not is_fieldwork_template_category(next_cat):
                 raise HTTPException(
                     status_code=400,
-                    detail="Fieldwork templates must remain site_assessment or work_report",
+                    detail="Fieldwork templates must remain site_assessment, work_report or completion_report",
                 )
             t.category = next_cat
         elif not is_safety_template_category(next_cat):

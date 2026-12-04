@@ -15,6 +15,7 @@ import { putFile } from '@/lib/fileUploadBatch';
 import { formatDateLocal, getTodayLocal } from '@/lib/dateUtils';
 import { filterProjectDivisionsForBusinessLine, PROJECT_DIVISIONS_QUERY_KEY } from '@/lib/businessLine';
 import { resolveProjectBusinessLine } from '@/lib/projectLinePermissionKeys';
+import { isActiveExecutionStatusLabel } from '@/lib/projectUi';
 import toast from 'react-hot-toast';
 import ImagePicker from '@/components/ImagePicker';
 import { useConfirm } from '@/components/ConfirmProvider';
@@ -3412,7 +3413,7 @@ By signing the accompanying proposal, the Owner agrees to these Terms and Condit
                             PROPOSAL_INLINE_CONTROL_H,
                           )}
                           onClick={async () => {
-                        const isProjectInProgress = isBidding === false && (projectStatusLabel || '').trim().toLowerCase() === 'in progress';
+                        const isProjectInProgress = isBidding === false && isActiveExecutionStatusLabel(projectStatusLabel);
                         if (isProjectInProgress) {
                           const result = await confirm({
                             title: 'Pricing item',
@@ -3454,7 +3455,7 @@ By signing the accompanying proposal, the Owner agrees to these Terms and Condit
                         }
                       }}
                           title={
-                            isBidding === false && (projectStatusLabel || '').trim().toLowerCase() === 'in progress'
+                            isBidding === false && isActiveExecutionStatusLabel(projectStatusLabel)
                               ? 'Mark as not approved'
                               : 'Remove'
                           }
@@ -3469,7 +3470,7 @@ By signing the accompanying proposal, the Owner agrees to these Terms and Condit
                         type="button"
                         className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-red-100 p-1 transition-colors hover:bg-red-200"
                         onClick={async () => {
-                        const isProjectInProgress = isBidding === false && (projectStatusLabel || '').trim().toLowerCase() === 'in progress';
+                        const isProjectInProgress = isBidding === false && isActiveExecutionStatusLabel(projectStatusLabel);
                         if (isProjectInProgress) {
                           const result = await confirm({
                             title: 'Pricing item',
@@ -3510,7 +3511,7 @@ By signing the accompanying proposal, the Owner agrees to these Terms and Condit
                           }
                         }
                       }}
-                        title={isBidding === false && (projectStatusLabel || '').trim().toLowerCase() === 'in progress' ? 'Mark as not approved' : 'Remove'}
+                        title={isBidding === false && isActiveExecutionStatusLabel(projectStatusLabel) ? 'Mark as not approved' : 'Remove'}
                       >
                         <svg className="h-4 w-4 text-red-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

@@ -2,6 +2,31 @@ import { getClientStatusBadgeVariant, type ClientStatusBadgeVariant } from '@/li
 
 export type ProjectStatusBadgeVariant = ClientStatusBadgeVariant;
 
+/** Project execution workflow, in order (labels lower-cased). */
+export const PROJECT_PRE_START_STATUS_LABELS = [
+  'awaiting crew',
+  'crew assigned',
+  'crew notified',
+  'confirmed',
+] as const;
+
+export const PROJECT_POST_WORK_STATUS_LABELS = [
+  'completion review',
+  'ready to bill',
+  'waiting payment',
+] as const;
+
+/** Approved projects that are still being scheduled or worked (before completion review). */
+export const PROJECT_ACTIVE_EXECUTION_STATUS_LABELS: readonly string[] = [
+  ...PROJECT_PRE_START_STATUS_LABELS,
+  'in progress',
+  'on progress',
+];
+
+export function isActiveExecutionStatusLabel(label?: string | null): boolean {
+  return PROJECT_ACTIVE_EXECUTION_STATUS_LABELS.includes(String(label || '').trim().toLowerCase());
+}
+
 export type ProjectStatusColorSetting = {
   id?: string | null;
   label?: string | null;
@@ -78,6 +103,8 @@ function variantFromStatusLabel(status?: string | null): ProjectStatusBadgeVaria
     return 'info';
   }
   if (s === 'in progress' || s === 'active' || s === 'ongoing') return 'success';
+  if ((PROJECT_PRE_START_STATUS_LABELS as readonly string[]).includes(s)) return 'info';
+  if ((PROJECT_POST_WORK_STATUS_LABELS as readonly string[]).includes(s)) return 'warning';
   if (
     s === 'won' ||
     s === 'awarded' ||

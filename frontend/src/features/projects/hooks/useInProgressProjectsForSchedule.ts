@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { PROJECT_ACTIVE_EXECUTION_STATUS_LABELS } from '@/lib/projectUi';
 
 export type ScheduleRailProject = {
   id: string;
@@ -11,7 +12,7 @@ export type ScheduleRailProject = {
   project_division_ids?: string[] | null;
 };
 
-const IN_PROGRESS_LABELS = new Set(['in progress', 'on progress']);
+const IN_PROGRESS_LABELS = new Set<string>(PROJECT_ACTIVE_EXECUTION_STATUS_LABELS);
 
 export function inProgressStatusIds(statuses: unknown[] | undefined): string[] {
   const ids: string[] = [];

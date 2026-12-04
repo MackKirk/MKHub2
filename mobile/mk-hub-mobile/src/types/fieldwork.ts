@@ -1,6 +1,6 @@
 import type { SafetyFormDefinition } from "../lib/safetyFormTemplate";
 
-export type FieldworkRecordKind = "site_assessment" | "work_report";
+export type FieldworkRecordKind = "site_assessment" | "work_report" | "completion_report";
 export type FieldworkEntryType = "observation" | "work_performed";
 
 export type FieldworkRecordStatus =

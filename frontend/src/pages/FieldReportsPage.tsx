@@ -41,6 +41,7 @@ function kindLabel(kind: string | null | undefined): string {
   const k = (kind || '').toLowerCase();
   if (k === 'site_assessment') return 'Site Assessment';
   if (k === 'work_report') return 'Work Report';
+  if (k === 'completion_report') return 'Completion Report';
   return kind || 'Field report';
 }
 
@@ -192,6 +193,7 @@ export default function FieldReportsPage({ line }: FieldReportsPageProps) {
                 { value: '', label: 'All types' },
                 { value: 'site_assessment', label: 'Site Assessment' },
                 { value: 'work_report', label: 'Work Report' },
+                { value: 'completion_report', label: 'Completion Report' },
               ]}
             />
           </div>

@@ -89,6 +89,8 @@ def _kind_label(kind: str) -> str:
         return "Site Assessment"
     if k == "work_report":
         return "Work Report"
+    if k == "completion_report":
+        return "Completion Report"
     return kind or "Field Report"
 
 

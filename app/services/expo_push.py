@@ -23,6 +23,7 @@ def send_expo_push(
     title: str,
     body: str,
     data: dict[str, Any] | None = None,
+    channel_id: str = "hours-reminders",
 ) -> list[str]:
     """
     Send a push to Expo tokens. Returns tokens that should be dropped
@@ -48,7 +49,7 @@ def send_expo_push(
             "title": title,
             "body": body,
             "data": data or {},
-            "channelId": "hours-reminders",
+            "channelId": channel_id,
         }
         for token in unique
     ]

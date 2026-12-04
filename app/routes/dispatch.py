@@ -53,6 +53,7 @@ from ..services.permissions import (
 )
 from ..services.task_service import create_task_item, complete_tasks_for_origin
 from ..services.project_utils import sanitize_division_onsite_leads
+from ..services.project_workflow import safe_sync_crew_status
 
 router = APIRouter(prefix="/dispatch", tags=["dispatch"])
 
@@ -536,7 +537,9 @@ def create_shift(
             },
             timezone_str=project_timezone
         )
-    
+
+    safe_sync_crew_status(db, project_id, actor_id=user.id)
+
     return _shift_to_dict(
         shift,
         geofences=get_geofences_for_shift(shift, project, db),
@@ -1076,6 +1079,9 @@ def respond_to_shift(
     else:
         db.rollback()
 
+    if changed:
+        safe_sync_crew_status(db, shift.project_id, actor_id=user.id)
+
     db.refresh(shift)
     return _shift_to_dict(
         shift,
@@ -1289,7 +1295,9 @@ def update_shift(
             },
             timezone_str=project_timezone
         )
-    
+
+    safe_sync_crew_status(db, shift.project_id, actor_id=user.id)
+
     # Get geofences (from shift or project)
     geofences = get_geofences_for_shift(shift, project, db)
     
@@ -1391,7 +1399,9 @@ def delete_shift(
             },
             timezone_str=project_timezone
         )
-    
+
+    safe_sync_crew_status(db, project_id, actor_id=user.id)
+
     return {"status": "ok"}
 
 
@@ -1616,6 +1626,7 @@ def patch_crew_group(
             m.updated_at = now_utc
 
     db.commit()
+    safe_sync_crew_status(db, project.id, actor_id=user.id)
     members = _active_crew_shifts(db, gid)
     lead = next((m for m in members if m.crew_role == "lead"), None)
     return {

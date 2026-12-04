@@ -2093,6 +2093,8 @@ def update_project(project_id: str, payload: dict, db: Session = Depends(get_db)
     
     # Check if status_label is being updated
     old_status_label = getattr(p, 'status_label', None)
+    old_status_id = getattr(p, 'status_id', None)
+    status_change_reason = payload.pop("status_reason", None)
     new_status_label = payload.get("status_label")
     
     # If status is changing, update status_changed_at timestamp
@@ -2349,6 +2351,30 @@ def update_project(project_id: str, payload: dict, db: Session = Depends(get_db)
             flag_modified(p, "division_onsite_leads")
 
     db.commit()
+
+    if (
+        not getattr(p, "is_bidding", False)
+        and (
+            str(getattr(p, "status_id", None) or "") != str(old_status_id or "")
+            or (getattr(p, "status_label", None) or "") != (old_status_label or "")
+        )
+    ):
+        try:
+            from ..services.project_workflow import log_manual_status_change, reopen_completion_report
+
+            reopened_from = log_manual_status_change(
+                db,
+                p,
+                old_status_id=old_status_id,
+                old_status_label=old_status_label,
+                actor_id=getattr(user, "id", None),
+                reason=(str(status_change_reason).strip() or None) if status_change_reason else None,
+            )
+            db.commit()
+            if reopened_from:
+                reopen_completion_report(db, p, user, None)
+        except Exception:
+            db.rollback()
 
     try:
         from ..services.project_geocoding_service import maybe_schedule_geocoding_after_project_save
@@ -2626,6 +2652,43 @@ def delete_project(project_id: str, db: Session = Depends(get_db), user=Depends(
         pass  # Don't fail if audit log fails
     
     return {"status": "ok"}
+
+
+@router.post("/{project_id}/purge")
+def purge_project(
+    project_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin")),
+):
+    """Admin-only: permanently erase a project, its files, and related history."""
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    from ..services.project_purge import purge_project_permanently
+
+    actor_id = str(user.id) if user else None
+    info = purge_project_permanently(db, project)
+    try:
+        from ..services.audit import create_audit_log
+
+        create_audit_log(
+            db=db,
+            entity_type="project",
+            entity_id=project_id,
+            action="DELETE",
+            actor_id=actor_id,
+            actor_role="admin",
+            source="api",
+            changes_json={"purged_project": info, "permanent_purge": True},
+            context={
+                "project_id": project_id,
+                "project_name": info.get("name"),
+                "was_bidding": info.get("is_bidding"),
+            },
+        )
+    except Exception:
+        pass
+    return {"status": "ok", "files_removed": info.get("files_removed", 0)}
 
 
 @router.post("/{project_id}/restore")
@@ -3463,17 +3526,8 @@ def list_deleted_project_files(
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
     _assert_project_line_read(user, proj)
-    rows = (
-        db.query(ClientFile, FileObject)
-        .join(FileObject, FileObject.id == ClientFile.file_object_id)
-        .filter(ClientFile.client_id == proj.client_id, ClientFile.deleted_at.isnot(None))
-        .order_by(ClientFile.deleted_at.desc())
-        .all()
-    )
     out = []
-    for cf, fo in rows:
-        if str(getattr(fo, "project_id", "") or "") != str(project_id):
-            continue
+    for cf, fo in _deleted_project_file_rows(db, proj, project_id):
         ct = getattr(fo, "content_type", None)
         name = cf.original_name or cf.key or ""
         ext = (name.rsplit(".", 1)[-1] if "." in name else "").lower()
@@ -3545,24 +3599,14 @@ def restore_deleted_project_file(
     return {"status": "ok", "id": str(cf.id)}
 
 
-@router.delete("/{project_id}/files/deleted/{file_id}")
-def permanently_delete_project_file_admin(
+def _permanently_purge_deleted_project_client_file(
+    db: Session,
     project_id: str,
-    file_id: str,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_roles("admin")),
-):
-    """Admin-only: remove soft-deleted file row and blob storage when unreferenced."""
-    proj = db.query(Project).filter(Project.id == project_id, Project.deleted_at.is_(None)).first()
-    if not proj:
-        raise HTTPException(status_code=404, detail="Project not found")
-    _assert_project_line_read(user, proj)
-    try:
-        fid = uuid.UUID(str(file_id))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid file id")
-    cf = db.query(ClientFile).filter(ClientFile.id == fid, ClientFile.client_id == proj.client_id).first()
-    if not cf or cf.deleted_at is None:
+    proj: Project,
+    cf: ClientFile,
+) -> dict:
+    """Remove a soft-deleted project file row and its blob when unreferenced. Does not commit."""
+    if cf.deleted_at is None or str(getattr(cf, "client_id", "") or "") != str(proj.client_id):
         raise HTTPException(status_code=404, detail="Deleted file not found")
     fo = db.query(FileObject).filter(FileObject.id == cf.file_object_id).first()
     if not fo or str(getattr(fo, "project_id", "") or "") != str(project_id):
@@ -3585,6 +3629,7 @@ def permanently_delete_project_file_admin(
 
     fo_id = fo.id
     file_info = {
+        "id": str(cf.id),
         "file_name": getattr(cf, "original_name", None) or getattr(cf, "key", None),
         "category": getattr(cf, "category", None),
         "permanent": True,
@@ -3592,6 +3637,40 @@ def permanently_delete_project_file_admin(
     db.delete(cf)
     db.flush()
     _try_remove_orphan_file_object(db, fo_id)
+    return file_info
+
+
+def _deleted_project_file_rows(db: Session, proj: Project, project_id: str):
+    rows = (
+        db.query(ClientFile, FileObject)
+        .join(FileObject, FileObject.id == ClientFile.file_object_id)
+        .filter(ClientFile.client_id == proj.client_id, ClientFile.deleted_at.isnot(None))
+        .order_by(ClientFile.deleted_at.desc())
+        .all()
+    )
+    return [(cf, fo) for cf, fo in rows if str(getattr(fo, "project_id", "") or "") == str(project_id)]
+
+
+@router.delete("/{project_id}/files/deleted/{file_id}")
+def permanently_delete_project_file_admin(
+    project_id: str,
+    file_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin")),
+):
+    """Admin-only: remove soft-deleted file row and blob storage when unreferenced."""
+    proj = db.query(Project).filter(Project.id == project_id, Project.deleted_at.is_(None)).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    _assert_project_line_read(user, proj)
+    try:
+        fid = uuid.UUID(str(file_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid file id")
+    cf = db.query(ClientFile).filter(ClientFile.id == fid, ClientFile.client_id == proj.client_id).first()
+    if not cf or cf.deleted_at is None:
+        raise HTTPException(status_code=404, detail="Deleted file not found")
+    file_info = _permanently_purge_deleted_project_client_file(db, project_id, proj, cf)
     db.commit()
     try:
         from ..services.audit import create_audit_log
@@ -3610,6 +3689,68 @@ def permanently_delete_project_file_admin(
     except Exception:
         pass
     return {"status": "ok"}
+
+
+@router.post("/{project_id}/files/deleted/purge-all")
+def purge_all_deleted_project_files(
+    project_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("admin")),
+):
+    """Admin-only: permanently purge every soft-deleted file on this project.
+
+    Files still used as Fieldwork evidence are skipped and reported.
+    """
+    proj = db.query(Project).filter(Project.id == project_id, Project.deleted_at.is_(None)).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    _assert_project_line_read(user, proj)
+
+    purged: list[dict] = []
+    skipped: list[dict] = []
+    for cf, _fo in _deleted_project_file_rows(db, proj, project_id):
+        name = getattr(cf, "original_name", None) or getattr(cf, "key", None)
+        try:
+            with db.begin_nested():
+                file_info = _permanently_purge_deleted_project_client_file(db, project_id, proj, cf)
+            purged.append(file_info)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            skipped.append({"id": str(cf.id), "name": name, "detail": detail})
+        except Exception:
+            skipped.append({"id": str(cf.id), "name": name, "detail": "Could not purge this file"})
+
+    db.commit()
+    if purged:
+        try:
+            from ..services.audit import create_audit_log
+
+            create_audit_log(
+                db=db,
+                entity_type="project",
+                entity_id=project_id,
+                action="DELETE",
+                actor_id=str(user.id) if user else None,
+                actor_role="admin",
+                source="api",
+                changes_json={
+                    "permanent_purge_all": True,
+                    "purged_count": len(purged),
+                    "skipped_count": len(skipped),
+                    "purged_files": [
+                        {"id": row.get("id"), "file_name": row.get("file_name")} for row in purged[:50]
+                    ],
+                },
+                context={"project_id": project_id},
+            )
+        except Exception:
+            pass
+    return {
+        "status": "ok",
+        "purged": len(purged),
+        "skipped": len(skipped),
+        "skipped_files": skipped,
+    }
 
 
 @router.post("/{project_id}/files")
@@ -7556,16 +7697,10 @@ def convert_to_project(
     proposal_updated = False
     proposal_id_for_audit = None
 
-    # Set status to "In Progress" when converting to project
-    status_list = db.query(SettingList).filter(SettingList.name == "project_statuses").first()
-    if status_list:
-        in_progress_status = db.query(SettingItem).filter(
-            SettingItem.list_id == status_list.id,
-            SettingItem.label == "In Progress"
-        ).first()
-        if in_progress_status:
-            p.status_id = in_progress_status.id
-            p.status_label = "In Progress"
+    # Approved projects wait for a crew; shifts and the foreman drive the later statuses
+    from ..services.project_workflow import apply_conversion_status
+
+    apply_conversion_status(db, p, actor_id=getattr(user, "id", None))
 
     # Apply optional project fields from body
     if payload:
@@ -7748,6 +7883,10 @@ def convert_to_project(
             apply_billing_snapshot_to_project(p, client_row)
 
     db.commit()
+
+    from ..services.project_workflow import safe_sync_crew_status
+
+    safe_sync_crew_status(db, p.id, actor_id=getattr(user, "id", None))
 
     # Create audit logs for Recent Activity
     try:

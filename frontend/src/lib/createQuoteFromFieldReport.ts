@@ -55,7 +55,9 @@ export async function createQuoteFromFieldReport(
   );
   const quotation = pickQuotationType(Array.isArray(types) ? types : []);
   const kindLabel =
-    (recordKind || '').toLowerCase() === 'work_report' ? 'Work Report' : 'Site Assessment';
+    { work_report: 'Work Report', completion_report: 'Completion Report' }[
+      (recordKind || '').toLowerCase()
+    ] || 'Site Assessment';
   const titleBase = (projectName || '').trim() || 'Project';
   const title = `Quote — ${titleBase} — ${kindLabel}`;
 

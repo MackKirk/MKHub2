@@ -79,6 +79,7 @@ from .routes.form_templates import router as form_templates_router
 from .routes.form_custom_lists import router as form_custom_lists_router
 from .routes.fieldwork import router as fieldwork_router
 from .routes.work_phases import router as work_phases_router
+from .routes.project_workflow import router as project_workflow_router
 from .routes.training import router as training_router
 from .routes.tutorials import router as tutorials_router
 from .routes.bug_report import router as bug_report_router
@@ -327,6 +328,7 @@ def create_app() -> FastAPI:
     app.include_router(form_templates_router, dependencies=_hub)
     app.include_router(fieldwork_router, dependencies=_hub)
     app.include_router(work_phases_router, dependencies=_hub)
+    app.include_router(project_workflow_router, dependencies=_hub)
     app.include_router(training_router, dependencies=_hub)
     app.include_router(tutorials_router, dependencies=_hub)
     app.include_router(bug_report_router, dependencies=_hub)
@@ -598,6 +600,21 @@ def create_app() -> FastAPI:
                         )
                 except Exception as _e:
                     print(f"[startup] project start reminder tables create_all (non-critical): {_e}")
+
+                try:
+                    from .models.models import ProjectStatusHistory, ProjectWorkflowAlert
+
+                    Base.metadata.create_all(
+                        bind=engine,
+                        tables=[ProjectStatusHistory.__table__, ProjectWorkflowAlert.__table__],
+                    )
+                    from .services.project_workflow import ensure_workflow_statuses
+
+                    ensure_workflow_statuses(db)
+                    db.commit()
+                except Exception as _e:
+                    db.rollback()
+                    print(f"[startup] project workflow tables/statuses (non-critical): {_e}")
 
                 try:
                     from .models.models import ClientNote
@@ -4178,6 +4195,13 @@ def create_app() -> FastAPI:
             start_project_start_reminders_scheduler()
         except Exception as e:
             print(f"⚠️  Could not start project start reminders scheduler: {e}")
+
+        try:
+            from .services.project_workflow_scheduler import start_project_workflow_scheduler
+
+            start_project_workflow_scheduler()
+        except Exception as e:
+            print(f"⚠️  Could not start project workflow scheduler: {e}")
 
         print("[startup] Application startup complete - server ready!")
 

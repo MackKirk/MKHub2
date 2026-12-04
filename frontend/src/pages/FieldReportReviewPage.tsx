@@ -42,6 +42,7 @@ function kindLabel(kind: string | null | undefined): string {
   const k = (kind || '').toLowerCase();
   if (k === 'site_assessment') return 'Site Assessment';
   if (k === 'work_report') return 'Work Report';
+  if (k === 'completion_report') return 'Completion Report';
   return kind || 'Field report';
 }
 
@@ -195,6 +196,10 @@ export default function FieldReportReviewPage() {
   const invalidate = async () => {
     await qc.invalidateQueries({ queryKey: ['fieldwork-record', projectId, recordId] });
     await qc.invalidateQueries({ queryKey: ['fieldwork-inbox'] });
+    // Approving / returning a completion report moves the project status.
+    void qc.invalidateQueries({ queryKey: ['project', projectId] });
+    void qc.invalidateQueries({ queryKey: ['project-workflow', projectId] });
+    void qc.invalidateQueries({ queryKey: ['projects'] });
   };
 
   const approveMut = useMutation({

@@ -44,6 +44,7 @@ function kindLabel(kind: string | null | undefined): string {
   const k = (kind || '').toLowerCase();
   if (k === 'site_assessment') return 'Site Assessment';
   if (k === 'work_report') return 'Work Report';
+  if (k === 'completion_report') return 'Completion Report';
   return kind || 'Field report';
 }
 

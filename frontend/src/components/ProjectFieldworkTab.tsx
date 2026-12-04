@@ -75,6 +75,7 @@ function kindLabel(kind: string | null | undefined): string {
   const k = (kind || '').toLowerCase();
   if (k === 'site_assessment') return 'Site Assessment';
   if (k === 'work_report') return 'Work Report';
+  if (k === 'completion_report') return 'Completion Report';
   return kind || 'Field report';
 }
 
@@ -467,6 +468,13 @@ export default function ProjectFieldworkTab({
     },
   });
 
+  /** Submit / approve / request changes on a completion report moves the project status. */
+  const refreshProjectStatus = () => {
+    void qc.invalidateQueries({ queryKey: ['project', projectId] });
+    void qc.invalidateQueries({ queryKey: ['project-workflow', projectId] });
+    void qc.invalidateQueries({ queryKey: ['projects'] });
+  };
+
   const submitMut = useMutation({
     mutationFn: async () => {
       if (!detail) throw new Error('No record');
@@ -497,6 +505,7 @@ export default function ProjectFieldworkTab({
       clearConflictHoldAfterSuccessfulSave();
       qc.setQueryData(['fieldworkRecord', projectId, row.id], row);
       qc.invalidateQueries({ queryKey: ['fieldworkRecords', projectId] });
+      refreshProjectStatus();
       toast.success('Report submitted for review');
     },
     onError: async (err: unknown) => {
@@ -520,6 +529,7 @@ export default function ProjectFieldworkTab({
     onSuccess: (row) => {
       qc.setQueryData(['fieldworkRecord', projectId, row.id], row);
       qc.invalidateQueries({ queryKey: ['fieldworkRecords', projectId] });
+      refreshProjectStatus();
       toast.success('Report approved');
     },
     onError: async (err: unknown) => {
@@ -544,6 +554,7 @@ export default function ProjectFieldworkTab({
       setRequestChangesOpen(false);
       qc.setQueryData(['fieldworkRecord', projectId, row.id], row);
       qc.invalidateQueries({ queryKey: ['fieldworkRecords', projectId] });
+      refreshProjectStatus();
       toast.success('Changes requested');
     },
     onError: async (err: unknown) => {

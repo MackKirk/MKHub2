@@ -49,7 +49,11 @@ import {
   resolveInitialProjectViewMode,
   type ProjectViewMode,
 } from '@/lib/listPagination';
-import { getProjectStatusBadgeVariant } from '@/lib/projectUi';
+import {
+  getProjectStatusBadgeVariant,
+  PROJECT_ACTIVE_EXECUTION_STATUS_LABELS,
+  PROJECT_POST_WORK_STATUS_LABELS,
+} from '@/lib/projectUi';
 import {
   getProjectListHeroAddress,
   getProjectListStartDate,
@@ -591,7 +595,14 @@ export default function Projects(){
       operators: ['is', 'is_not'],
       getOptions: () => {
         // Allowed statuses for projects (case-insensitive matching)
-        const allowedStatuses = ['in progress', 'on progress', 'on hold', 'finished', 'cancelled', 'canceled'];
+        const allowedStatuses = [
+          ...PROJECT_ACTIVE_EXECUTION_STATUS_LABELS,
+          ...PROJECT_POST_WORK_STATUS_LABELS,
+          'on hold',
+          'finished',
+          'cancelled',
+          'canceled',
+        ];
         return projectStatuses
           .filter((s: any) => {
             if (!effectiveShowInProject(s)) return false;

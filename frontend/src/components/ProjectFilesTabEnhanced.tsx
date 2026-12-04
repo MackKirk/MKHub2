@@ -207,6 +207,7 @@ export default function ProjectFilesTabEnhanced({
   const editingNotesInputRef = useRef<HTMLInputElement | null>(null);
   /** Admin-only: library vs soft-deleted files pending purge */
   const [filesSection, setFilesSection] = useState<'active' | 'deleted'>('active');
+  const [purgingDeleted, setPurgingDeleted] = useState(false);
   
   // Check permissions for files
   const { data: me } = useQuery({ queryKey:['me'], queryFn: ()=>api<any>('GET','/auth/me') });
@@ -1440,6 +1441,41 @@ export default function ProjectFilesTabEnhanced({
     }
   };
 
+  const handlePurgeAllDeletedFiles = async () => {
+    const count = Array.isArray(deletedFiles) ? deletedFiles.length : 0;
+    if (count === 0 || purgingDeleted) return;
+    const result = await confirm({
+      title: 'Purge all deleted files',
+      message: `Permanently delete all ${count} deleted file${count === 1 ? '' : 's'} from storage? Files still used as Fieldwork evidence will be skipped. This cannot be undone.`,
+      confirmText: 'Purge all',
+      cancelText: 'Cancel',
+    });
+    if (result !== 'confirm') return;
+    setPurgingDeleted(true);
+    try {
+      const res = await api<{ purged: number; skipped: number; skipped_files?: Array<{ name?: string | null; detail?: string }> }>(
+        'POST',
+        `/projects/${encodeURIComponent(projectId)}/files/deleted/purge-all`,
+      );
+      await refetchDeletedFiles();
+      await onRefresh();
+      const purged = Number(res?.purged || 0);
+      const skipped = Number(res?.skipped || 0);
+      if (purged === 0 && skipped > 0) {
+        const reason = res?.skipped_files?.[0]?.detail;
+        toast.error(reason || `${skipped} file${skipped === 1 ? '' : 's'} could not be purged`);
+      } else if (skipped > 0) {
+        toast.success(`Purged ${purged} file${purged === 1 ? '' : 's'}. ${skipped} skipped (still linked to Fieldwork).`);
+      } else {
+        toast.success(purged === 1 ? '1 file permanently deleted' : `${purged} files permanently deleted`);
+      }
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e instanceof ApiError ? e.detail : e) || 'Failed to purge deleted files');
+    } finally {
+      setPurgingDeleted(false);
+    }
+  };
+
 
   const filesSectionTabs = isAdmin ? (
     <AppTabs
@@ -1488,9 +1524,21 @@ export default function ProjectFilesTabEnhanced({
   const deletedFilesBody =
     isAdmin && filesSection === 'deleted' ? (
           <div className="rounded-xl border border-amber-100 bg-amber-50/50 overflow-hidden">
-            <p className="text-sm text-amber-900 px-3 py-2 border-b border-amber-100/80">
-              Same previews and downloads as the library. Restore returns the file to the project, or delete permanently to remove it from storage.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-amber-100/80">
+              <p className="text-sm text-amber-900">
+                Same previews and downloads as the library. Restore returns the file to the project, or delete permanently to remove it from storage.
+              </p>
+              {Array.isArray(deletedFiles) && deletedFiles.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void handlePurgeAllDeletedFiles()}
+                  disabled={purgingDeleted}
+                  className="shrink-0 px-3 py-1.5 rounded bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
+                >
+                  {purgingDeleted ? 'Purging…' : `Purge all (${deletedFiles.length})`}
+                </button>
+              ) : null}
+            </div>
             <div className={`${FILES_BROWSER_ROW_CLASS} min-h-[360px] bg-white`}>
               <div className="flex-1 overflow-y-auto p-4">
                 {Array.isArray(deletedFiles) && deletedFiles.length > 0 ? (

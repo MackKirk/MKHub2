@@ -5,7 +5,7 @@ Fieldwork file-policy constants (enforced in later PRs).
 Domains:
   - Safety: inspection, follow_up
   - HR: employee_review
-  - Fieldwork (Construction + R&M): site_assessment, work_report
+  - Fieldwork (Construction + R&M): site_assessment, work_report, completion_report
     Isolation between lines uses definition.fieldwork_settings.business_lines.
 
 Photo classification for R&M technical folders: Needs Classification is enforced
@@ -29,9 +29,13 @@ FOLLOW_UP_CATEGORY = "follow_up"
 EMPLOYEE_REVIEW_CATEGORY = "employee_review"
 SITE_ASSESSMENT_CATEGORY = "site_assessment"
 WORK_REPORT_CATEGORY = "work_report"
+# Final close-out report of a project; drives Completion Review in the project workflow.
+COMPLETION_REPORT_CATEGORY = "completion_report"
 
 SAFETY_TEMPLATE_CATEGORIES = frozenset({INSPECTION_CATEGORY, FOLLOW_UP_CATEGORY})
-FIELDWORK_TEMPLATE_CATEGORIES = frozenset({SITE_ASSESSMENT_CATEGORY, WORK_REPORT_CATEGORY})
+FIELDWORK_TEMPLATE_CATEGORIES = frozenset(
+    {SITE_ASSESSMENT_CATEGORY, WORK_REPORT_CATEGORY, COMPLETION_REPORT_CATEGORY}
+)
 ALL_TEMPLATE_CATEGORIES = SAFETY_TEMPLATE_CATEGORIES | {EMPLOYEE_REVIEW_CATEGORY} | FIELDWORK_TEMPLATE_CATEGORIES
 
 # R&M Pictures folder names (see app.services.rm_pictures_folders)
